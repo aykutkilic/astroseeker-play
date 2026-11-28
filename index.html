@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>AstroSeeker 3D – the sky you were born under</title>
+  <meta name="description" content="A caricature of the sky dome at the moment you were born, with a commentating astrologer.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ctext y=%22.9em%22 font-size=%2290%22%3E✨%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="src/style.css">
+</head>
+<body>
+  <canvas id="sky"></canvas>
+
+  <!-- the birth moment -->
+  <button id="chip" class="glass" hidden title="Change the birth moment"><span id="chipText">…</span> <b>✎</b></button>
+  <form id="birth" class="glass panel" autocomplete="off">
+    <h1><span class="logo">✦</span> AstroSeeker <em>3D</em></h1>
+    <p class="sub">The sky over the place you were born, at the minute you were born, with Celeste to explain it.</p>
+    <label class="wide">Your name <small>(optional – Celeste likes to be personal)</small><input id="fName" maxlength="40" placeholder="e.g. Aylin"></label>
+    <div class="row">
+      <label>Date<input id="fDate" type="date" required></label>
+      <label>Time<input id="fTime" type="time" step="60" required></label>
+    </div>
+    <label class="wide">Place
+      <input id="fPlace" list="cities" placeholder="Type a city, or set the coordinates">
+      <datalist id="cities"></datalist>
+    </label>
+    <div class="row">
+      <label>Latitude<input id="fLat" type="number" step="0.0001" min="-66" max="66" required></label>
+      <label>Longitude <small>(east +)</small><input id="fLon" type="number" step="0.0001" min="-180" max="180" required></label>
+    </div>
+    <div class="row">
+      <label>Time zone<select id="fOff"></select></label>
+      <label class="zone"><span id="fZone">—</span><button type="button" id="fHere" class="link">📍 Where I am</button></label>
+    </div>
+    <div class="row actions">
+      <button type="button" id="fNow" class="ghost">Right now</button>
+      <button type="submit" id="fCast" class="primary">Cast my sky ✨</button>
+    </div>
+    <p class="note">Houses: Alcabitus. Planets: the seven classical ones, as in the AstroSeeker app.</p>
+  </form>
+
+  <!-- top right -->
+  <div id="tools">
+    <button id="whatIf" class="glass pill" title="What if you had been born a little earlier, later, or somewhere else?">🔮 What if…?</button>
+    <button id="view" class="glass pill" title="Look at the globe, or stand on the island and look up">🔭 Stargazer</button>
+    <button id="gear" class="glass pill" title="Celeste’s settings" aria-expanded="false">⚙</button>
+  </div>
+  <div id="settings" class="glass panel small" hidden>
+    <label>Celeste speaks<select id="nMode">
+      <option value="off">Not at all</option>
+      <option value="text">In writing</option>
+      <option value="browser">Aloud – the browser’s voice</option>
+      <option value="studio">Aloud – studio voice (≈400 MB, once)</option>
+    </select></label>
+    <label>How often<select id="nTalk"><option value="much">A lot</option><option value="some">Now and then</option><option value="little">Rarely</option></select></label>
+    <label id="nVoiceRow" hidden>Studio voice<select id="nVoice"></select></label>
+    <div id="nBar" class="bar" hidden><i></i></div>
+    <p id="nState" class="note"></p>
+  </div>
+
+  <!-- the planets, in a list -->
+  <aside id="legend" class="glass"><button id="legendToggle" class="link">Chart ▾</button><ul id="legendList"></ul></aside>
+
+  <!-- Celeste -->
+  <div id="celeste">
+    <button id="orbBtn" title="Celeste – tap for another remark"><canvas id="orb"></canvas></button>
+    <div id="caption" class="glass" aria-live="polite" title="Tap to hush"><b>Celeste</b><p id="captionText"></p></div>
+  </div>
+
+  <!-- time -->
+  <div id="time" class="glass">
+    <div id="moment">—</div>
+    <div class="btns">
+      <button data-step="-1440" title="A day back">−1d</button>
+      <button data-step="-60" title="An hour back">−1h</button>
+      <button data-step="-10" title="Ten minutes back">−10m</button>
+      <button id="play" class="primary round" title="Play">▶</button>
+      <button data-step="10" title="Ten minutes on">+10m</button>
+      <button data-step="60" title="An hour on">+1h</button>
+      <button data-step="1440" title="A day on">+1d</button>
+      <select id="speed" title="Speed">
+        <option value="60">1 min/s</option>
+        <option value="600" selected>10 min/s</option>
+        <option value="3600">1 h/s</option>
+        <option value="86400">1 day/s</option>
+        <option value="604800">1 week/s</option>
+      </select>
+      <button id="back" title="Back to the birth moment" hidden>⟲ birth</button>
+    </div>
+  </div>
+  <div id="toast" class="glass" hidden></div>
+
+  <script src="src/astro_engine.js"></script>
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>
