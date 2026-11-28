@@ -178,7 +178,7 @@ export class Sky {
           vec3 col = mix(vec3(.12,.10,.32), vec3(.45,.7,.95), uDay) + rim * vec3(.6,.8,1.) + tick * .6;
           gl_FragColor = vec4(col, .16 + rim * .45 + tick * .5 + ring * .05); }`,
     }));
-    disc.rotation.x = -Math.PI / 2; disc.renderOrder = 18; this.scene.add(disc);
+    disc.rotation.x = -Math.PI / 2; disc.position.y = -0.04; disc.renderOrder = 18; this.scene.add(disc); // just under the grass, so the two never fight
     // a glowing ring where sky meets ground
     const ring = new THREE.Mesh(new THREE.TorusGeometry(R, 0.06, 8, 160), new THREE.MeshBasicMaterial({ color: 0x9fe8ff, transparent: true, opacity: 0.8 }));
     ring.rotation.x = Math.PI / 2; this.scene.add(ring);
