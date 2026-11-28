@@ -10,6 +10,7 @@
 </head>
 <body>
   <canvas id="sky"></canvas>
+  <canvas id="chart2d" hidden></canvas>
 
   <!-- the birth moment -->
   <button id="chip" class="glass" hidden title="Change the birth moment"><span id="chipText">…</span> <b>✎</b></button>
@@ -43,10 +44,17 @@
   <!-- top right -->
   <div id="tools">
     <button id="whatIf" class="glass pill" title="What if you had been born a little earlier, later, or somewhere else?">🔮 What if…?</button>
-    <button id="view" class="glass pill" title="Look at the globe, or stand on the island and look up">🔭 Stargazer</button>
+    <div id="views" class="glass seg" role="group" aria-label="View">
+      <button data-view="globe" title="Round the globe (1)">🌐 Globe</button>
+      <button data-view="iso" title="Isometric (2) – Q / E to turn">◇ Iso</button>
+      <button data-view="gazer" title="Stand on the island and look up (3)">🔭 Stargazer</button>
+      <button data-view="chart" title="The classical natal chart, flat (4)">◎ Chart</button>
+    </div>
     <button id="gear" class="glass pill" title="Celeste’s settings" aria-expanded="false">⚙</button>
   </div>
+  <div id="isoTurn" class="glass seg" hidden><button id="isoL" title="Turn left (Q)">⟲</button><button id="isoR" title="Turn right (E)">⟳</button></div>
   <div id="settings" class="glass panel small" hidden>
+    <label>Visual effects<select id="quality"><option value="high">Full – glow, shadows</option><option value="medium">Medium – shadows, no glow</option><option value="low">Light – for slower devices</option></select></label>
     <label>Celeste speaks<select id="nMode">
       <option value="off">Not at all</option>
       <option value="text">In writing</option>
@@ -59,8 +67,8 @@
     <p id="nState" class="note"></p>
   </div>
 
-  <!-- the planets, in a list -->
-  <aside id="legend" class="glass"><button id="legendToggle" class="link">Chart ▾</button><ul id="legendList"></ul></aside>
+  <!-- the chart: a wheel and the numbers -->
+  <aside id="panel" class="glass"></aside>
 
   <!-- Celeste -->
   <div id="celeste">

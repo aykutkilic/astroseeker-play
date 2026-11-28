@@ -80,7 +80,8 @@ export function setLabel(sprite, text, opts = {}) {
 // ---- planet skins (equirectangular)
 
 export function skin(name) {
-  const [c, g] = canvas(512, 256);
+  const [c, g] = canvas(1024, 512);
+  g.scale(2, 2);
   const band = (cols, wob = 6) => { const n = cols.length; for (let i = 0; i < n; i++) { g.fillStyle = cols[i]; g.beginPath(); g.moveTo(0, (i * 256) / n); for (let x = 0; x <= 512; x += 16) g.lineTo(x, (i * 256) / n + Math.sin(x / 40 + i) * wob); g.lineTo(512, 256); g.lineTo(0, 256); g.fill(); } };
   const craters = (n, col, rim) => { for (let i = 0; i < n; i++) { const x = rnd() * 512, y = 30 + rnd() * 196, r = 4 + rnd() * 16; g.fillStyle = col; g.beginPath(); g.ellipse(x, y, r * 1.3, r, 0, 0, 7); g.fill(); g.strokeStyle = rim; g.lineWidth = 2; g.stroke(); } };
   switch (name) {
@@ -93,6 +94,9 @@ export function skin(name) {
     case 'Saturn': band(['#f6e6b5', '#e8cf8e', '#f3e1a8', '#d9bb73', '#f2e0ad', '#e5c98a'], 3); break;
     default: g.fillStyle = '#ccc'; g.fillRect(0, 0, 512, 256);
   }
+  // fine grain: the surface up close
+  for (let i = 0; i < 6000; i++) { const l = rnd() < 0.5; g.fillStyle = l ? 'rgba(255,255,255,.05)' : 'rgba(0,0,0,.06)'; g.fillRect(rnd() * 512, rnd() * 256, 0.5 + rnd() * 1.5, 0.5 + rnd()); }
+  if (name === 'Jupiter' || name === 'Saturn' || name === 'Venus') for (let i = 0; i < 260; i++) { g.strokeStyle = `rgba(${rnd() < 0.5 ? '255,250,235' : '120,60,30'},${0.08 + rnd() * 0.1})`; g.lineWidth = 0.5 + rnd() * 1.5; const y = rnd() * 256; g.beginPath(); g.moveTo(0, y); for (let x = 0; x <= 512; x += 8) g.lineTo(x, y + Math.sin(x / (20 + rnd() * 30) + i) * 2.5); g.stroke(); }
   return tex(c);
 }
 
@@ -181,5 +185,21 @@ export function coinTex() {
   g.fillStyle = grd; g.beginPath(); g.arc(64, 64, 62, 0, 7); g.fill();
   g.strokeStyle = '#8a5a00'; g.lineWidth = 6; g.beginPath(); g.arc(64, 64, 50, 0, 7); g.stroke();
   g.lineWidth = 8; g.beginPath(); g.moveTo(30, 30); g.lineTo(98, 98); g.moveTo(98, 30); g.lineTo(30, 98); g.stroke();
+  return tex(c);
+}
+
+// a flat painting of deep space, for the isometric view (a cube map shows one colour to parallel rays)
+export function nebula() {
+  const W = 1600, H = 1000, [c, g] = canvas(W, H);
+  const bg = g.createRadialGradient(W / 2, H / 2, 50, W / 2, H / 2, W * 0.7);
+  bg.addColorStop(0, '#120a2e'); bg.addColorStop(1, '#03020a'); g.fillStyle = bg; g.fillRect(0, 0, W, H);
+  g.globalCompositeOperation = 'lighter';
+  for (let i = 0; i < 26; i++) {
+    const x = rnd() * W, y = rnd() * H, r = 120 + rnd() * 320, col = ['92,30,140', '20,90,140', '140,60,40', '60,30,120'][i % 4];
+    const gr = g.createRadialGradient(x, y, 0, x, y, r); gr.addColorStop(0, `rgba(${col},.16)`); gr.addColorStop(1, `rgba(${col},0)`);
+    g.fillStyle = gr; g.fillRect(x - r, y - r, 2 * r, 2 * r);
+  }
+  for (let i = 0; i < 1400; i++) { const a = rnd(); g.fillStyle = `rgba(255,${235 + a * 20},${220 + a * 35},${0.25 + a * 0.6})`; const s = a > 0.97 ? 2.2 : a > 0.85 ? 1.4 : 0.8; g.fillRect(rnd() * W, rnd() * H, s, s); }
+  g.globalCompositeOperation = 'source-over';
   return tex(c);
 }

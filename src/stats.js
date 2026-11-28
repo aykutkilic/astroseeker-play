@@ -4,7 +4,7 @@
 // modes, the Moon (phase, light, void of course) and the planetary day and hour.
 import { PLANETS, SIGNS, signOf, norm, sep, rulerOf, chartAt } from './astro.js';
 
-export const SCHEME = 'Egyptian terms · Dorothean triplicities · Chaldean faces · scores after Lilly';
+export const SCHEME = 'Egyptian terms · Dorothean triplicities (all three lords +3) · Chaldean faces · scores after Lilly';
 
 // [planet, end degree] for each sign
 export const TERMS = [
@@ -37,7 +37,7 @@ export function essential(p, lon, diurnal) {
   const s = signOf(lon), trip = TRIPLICITY[s % 4], tripLord = trip[diurnal ? 0 : 1];
   const r = {
     sign: s, ruler: rulerOf(s), exaltLord: Object.keys(EXALT).find((k) => EXALT[k] === s) || null, trip, tripLord, term: termOf(lon), face: faceOf(lon),
-    domicile: rulerOf(s) === p, exaltation: EXALT[p] === s, triplicity: tripLord === p, inTerm: termOf(lon) === p, inFace: faceOf(lon) === p,
+    domicile: rulerOf(s) === p, exaltation: EXALT[p] === s, triplicity: trip.includes(p), inTerm: termOf(lon) === p, inFace: faceOf(lon) === p,
     detriment: rulerOf((s + 6) % 12) === p, fall: EXALT[p] === (s + 6) % 12,
   };
   r.peregrine = !(r.domicile || r.exaltation || r.triplicity || r.inTerm || r.inFace);
@@ -173,7 +173,7 @@ export function allStats(c, offsetMin, heavy = true) {
   return {
     planets, aspects: aspectsWithMotion(c), balance: balance(c), moon: moonLight(c), lords: houseLords(c), stars: starHits(c), sect: sectInfo(c),
     chartRuler: rulerOf(signOf(c.asc)),
-    voc: heavy ? voidOfCourse(c) : null, hour: heavy ? planetaryHour(c, offsetMin) : null,
+    voc: heavy ? voidOfCourse(c) : null, hour: heavy ? (planetaryHour(c, offsetMin) || { none: true }) : null,
   };
 }
 export { SIGNS };

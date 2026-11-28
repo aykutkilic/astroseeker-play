@@ -1,5 +1,5 @@
 // AstroSeeker 3D: the birth moment, the sky, the time controls, and Celeste.
-import { chartAt, SIGNS, SIGN_GLYPH, PLANETS, GLYPH, signOf, fmtDeg, ordinal, norm } from './astro.js';
+import { chartAt, SIGNS, signOf, norm } from './astro.js';
 import { whatIfs } from './whatif.js';
 import { Astrologer, fmtTime } from './commentary.js';
 import { Narrator, Sound } from './narrator.js';
@@ -7,6 +7,9 @@ import { Orb } from './orb.js';
 import { Sky } from './sky.js';
 import { CITIES, zoneOffset, wallToUtc, fmtOffset, browserZone } from './places.js';
 import { textGlyph } from './textures.js';
+import { ChartPanel } from './panel.js';
+import { Chart2D } from './chart2d.js';
+import { allStats } from './stats.js';
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -26,7 +29,9 @@ const narrator = new Narrator({ els: { caption: $('caption'), text: $('captionTe
 narrator.onSay((item, ms) => {
   if (item.focus && item.focus.length) sky.focus(item.focus, Math.max(5000, ms));
   if (item.ghost) { sky.setGhost({ ...item.ghost, axis: item.whatIf && item.whatIf.kind === 'place' ? item.whatIf.axis : undefined, delta: item.whatIf ? item.whatIf.delta : 0 }, Math.max(7000, ms + 1500)); sound.chime('whatif'); }
-  highlightLegend(item.focus || []);
+  panel.highlight(item.focus || []); chart2d.highlight(item.focus || []);
+  clearTimeout(litTimer); litTimer = setTimeout(() => { panel.highlight([]); chart2d.highlight([]); }, Math.max(6000, ms));
+  if (item.ghost) chart2d.setGhost({ ...item.ghost }, Math.max(7000, ms + 1500));
 });
 
 // ---- state: the birth moment (cast) and the moment shown (which the time controls move)
@@ -118,7 +123,7 @@ function computeWhatIfs() {
 function show(instant = false) {
   chart = chartAt(shownMs, birth.lat, birth.lon);
   sky.setChart(chart, instant);
-  drawMoment(); drawLegend();
+  drawMoment(); refreshStats();
 }
 
 // ---- the time controls
@@ -138,7 +143,7 @@ function moveTo(ms) {
   if (ev && narrator.wants(ev.prio)) narrator.say(ev);
 }
 for (const b of document.querySelectorAll('#time [data-step]')) b.onclick = () => { sound.init(); moveTo(shownMs + Number(b.dataset.step) * 60000); };
-$('play').onclick = () => { sound.init(); playing = !playing; drawPlay(); prevLive = chart; };
+$('play').onclick = () => { sound.init(); playing = !playing; drawPlay(); prevLive = chart; if (!playing) refreshStats(); };
 $('speed').onchange = () => { speed = Number($('speed').value); };
 $('back').onclick = () => { playing = false; drawPlay(); shownMs = birth.ms; show(); prevLive = chart; toast('Back to the moment of birth'); };
 
@@ -151,11 +156,36 @@ $('whatIf').onclick = () => {
   const it = celeste.nextWhatIf(chart, wi) || celeste.nextWhatIf(chart, wi, 'time') || celeste.nextWhatIf(chart, wi, 'place');
   if (it) narrator.say({ ...it, prio: 9 }, true); else { celeste.told.clear(); toast('Celeste has told you every what-if. Starting over…'); }
 };
-$('view').onclick = () => {
-  const g = sky.controls.mode === 'globe';
-  sky.controls.setMode(g ? 'gazer' : 'globe');
-  $('view').textContent = g ? '🌐 Globe' : '🔭 Stargazer';
-};
+// the three views
+let view = 'globe', litTimer = 0;
+const chart2d = new Chart2D($('chart2d'), { onPick: (n) => sky.controls.onPick(n) });
+function setView(m) {
+  view = m; store.set('view', m);
+  const flat = m === 'chart';
+  $('sky').hidden = flat; chart2d.show(flat);
+  if (!flat) sky.controls.setMode(m); else if (chart) drawChart2d();
+  for (const b of document.querySelectorAll('#views [data-view]')) b.classList.toggle('on', b.dataset.view === m);
+  $('isoTurn').hidden = m !== 'iso';
+}
+for (const b of document.querySelectorAll('#views [data-view]')) b.onclick = () => setView(b.dataset.view);
+$('isoL').onclick = () => sky.controls.turn(-1); $('isoR').onclick = () => sky.controls.turn(1);
+addEventListener('keydown', (e) => {
+  if (e.target.closest('input, select, textarea')) return;
+  if (e.key === 'q' || e.key === 'Q') sky.controls.turn(-1);
+  else if (e.key === 'e' || e.key === 'E') sky.controls.turn(1);
+  else if (e.key === '1') setView('globe'); else if (e.key === '2') setView('iso'); else if (e.key === '3') setView('gazer'); else if (e.key === '4') setView('chart');
+});
+setView(['globe', 'iso', 'gazer', 'chart'].includes(store.get('view')) ? store.get('view') : 'globe');
+// how much the graphics card is asked to do
+function setQuality(q) {
+  store.set('quality', q); $('quality').value = q;
+  sky.post.enabled = q === 'high';
+  sky.renderer.shadowMap.enabled = q !== 'low';
+  sky.scene.traverse((o) => { if (o.material) for (const m of [].concat(o.material)) m.needsUpdate = true; }); // (shadows on or off: recompile)
+  sky.renderer.setPixelRatio(Math.min(q === 'low' ? 1 : 2, devicePixelRatio || 1)); sky.resize();
+}
+$('quality').onchange = () => setQuality($('quality').value);
+setQuality(['high', 'medium', 'low'].includes(store.get('quality')) ? store.get('quality') : (matchMedia('(pointer: coarse)').matches ? 'medium' : 'high'));
 $('gear').onclick = () => { const s = $('settings'); s.hidden = !s.hidden; $('gear').setAttribute('aria-expanded', String(!s.hidden)); };
 $('nMode').value = narrator.mode; $('nTalk').value = narrator.talk;
 $('nVoice').innerHTML = Object.entries(Narrator.VOICES).map(([k, d]) => `<option value="${k}">${k} – ${d}</option>`).join('');
@@ -175,7 +205,7 @@ drawSettings(narrator);
 $('orbBtn').onclick = () => {
   sound.init();
   if (!narrator.on) { narrator.setMode('text'); $('nMode').value = 'text'; }
-  const it = celeste.idle(chart, Math.abs(shownMs - birth.ms) < 30000 ? wi : null);
+  const it = celeste.idle(chart, Math.abs(shownMs - birth.ms) < 30000 ? wi : null, stats);
   if (it) narrator.say({ ...it, prio: 9 }, true);
 };
 sky.controls.onPick = (name) => {
@@ -185,21 +215,37 @@ sky.controls.onPick = (name) => {
   if (it) { if (!narrator.on) { narrator.setMode('text'); $('nMode').value = 'text'; } narrator.say(it, true); }
 };
 
-// ---- the legend
+// ---- the chart panel and its numbers
 
-$('legendToggle').onclick = () => { $('legend').classList.toggle('closed'); $('legendToggle').textContent = $('legend').classList.contains('closed') ? 'Chart ▸' : 'Chart ▾'; };
-if (matchMedia('(max-width: 760px)').matches) $('legend').classList.add('closed'), $('legendToggle').textContent = 'Chart ▸';
-let legendKey = '';
-function drawLegend() {
-  const rows = [...PLANETS, 'North Node', 'Pars Fortuna'].map((p) => { const o = chart.objects[p]; return { p, g: GLYPH[p], t: `${p} ${fmtDeg(o.lon)}`, h: chart.houseOf[p], r: o.isRetrograde && PLANETS.includes(p) }; });
-  const key = rows.map((r) => r.t + r.h + r.r).join('|') + chart.asc.toFixed(0) + chart.mc.toFixed(0);
-  if (key === legendKey) return; legendKey = key;
-  const li = (name, g, text, h, r) => `<li data-n="${name}"><span class="g">${textGlyph(g)}</span><span>${text}${r ? ' <span class="r">℞</span>' : ''}</span><span class="h">${h}</span></li>`;
-  $('legendList').innerHTML = li('Asc', '↑', `Asc ${fmtDeg(chart.asc)}`, '', false) + li('MC', '⌃', `MC ${fmtDeg(chart.mc)}`, '', false) + '<hr>'
-    + rows.map((r) => li(r.p, r.g, r.t, `${ordinal(r.h)}`, r.r)).join('');
-  for (const el of $('legendList').children) if (el.dataset.n) el.onclick = () => sky.controls.onPick(el.dataset.n);
+const panel = new ChartPanel($('panel'), {
+  onPick: (n) => sky.controls.onPick(n),
+  timeFmt: (ms) => { const off = birth.zone ? zoneOffset(birth.zone, ms) ?? birth.offset : birth.offset, w = wallOf(ms, off), today = wallOf(shownMs, off).date === w.date; return today ? w.time : `${w.date.slice(5).replace('-', '/')} ${w.time}`; },
+});
+if (matchMedia('(max-width: 760px)').matches) $('panel').classList.add('closed');
+// the light numbers at once; the void-of-course Moon and the planetary hour once the sky stands still
+let stats = null, heavyKey = '', heavy = null, heavyTimer = 0;
+function refreshStats() {
+  const key = `${chart.ms}|${chart.lat}|${chart.lon}`;
+  stats = allStats(chart, 0, false);
+  if (heavyKey === key && heavy) Object.assign(stats, heavy);
+  else {
+    clearTimeout(heavyTimer);
+    heavyTimer = setTimeout(() => {
+      if (playing || `${chart.ms}|${chart.lat}|${chart.lon}` !== key) return;
+      const off = birth.zone ? zoneOffset(birth.zone, chart.ms) ?? birth.offset : birth.offset, full = allStats(chart, off, true);
+      heavy = { voc: full.voc, hour: full.hour }; heavyKey = key; Object.assign(stats, heavy); panel.update(chart, stats);
+    }, 350);
+  }
+  panel.update(chart, stats);
+  drawChart2d();
 }
-function highlightLegend(names) { for (const el of $('legendList').children) el.classList.toggle('on', names.includes(el.dataset.n)); }
+function drawChart2d() {
+  if (view !== 'chart' || !stats) return;
+  const off = birth.zone ? zoneOffset(birth.zone, chart.ms) ?? birth.offset : birth.offset, w = wallOf(chart.ms, off);
+  const ll = `${Math.abs(birth.lat).toFixed(2)}°${birth.lat >= 0 ? 'N' : 'S'} ${Math.abs(birth.lon).toFixed(2)}°${birth.lon >= 0 ? 'E' : 'W'}`;
+  chart2d.set(chart, stats, `${birth.name ? `${birth.name} · ` : ''}${w.date} ${w.time} ${fmtOffset(off)} · ${birth.place || ''} ${ll} · Alcabitus houses · tropical zodiac`);
+}
+$('panel').addEventListener('click', (e) => { if (e.target.closest('.fold')) setTimeout(drawChart2d); });
 
 // ---- go
 
@@ -217,18 +263,18 @@ function loop(now) {
   if (playing) {
     shownMs += dt * speed * 1000;
     chart = chartAt(shownMs, birth.lat, birth.lon); sky.setChart(chart);
-    if (now - lastDraw > 200) { lastDraw = now; drawMoment(); drawLegend(); }
+    if (now - lastDraw > 250) { lastDraw = now; drawMoment(); refreshStats(); }
     const ev = celeste.live(prevLive, chart); prevLive = chart;
     if (ev && narrator.wants(ev.prio)) narrator.say(ev);
   } else if (narrator.idleDue() && $('birth').classList.contains('docked')) {
     const atBirth = Math.abs(shownMs - birth.ms) < 30000;
     if (atBirth && performance.now() - lastChange > 600) computeWhatIfs();
-    const it = celeste.idle(chart, atBirth ? wi : null);
+    const it = celeste.idle(chart, atBirth ? wi : null, stats);
     if (it) narrator.say(it); else narrator.quiet = performance.now();
   }
-  sky.frame(); orb.frame();
+  if (view !== 'chart') sky.frame(); orb.frame();
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
 addEventListener('resize', () => orb.resize());
-Object.assign(window, { astro3d: { sky, chart: () => chart, wi: () => wi, celeste, narrator } });
+Object.assign(window, { astro3d: { sky, chart: () => chart, wi: () => wi, stats: () => stats, celeste, narrator, setView, panel } });

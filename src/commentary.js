@@ -1,6 +1,7 @@
 // What the astrologer says. Celeste is an expert – traditional astrology, Alcabitus houses,
 // the seven classical planets – with a dry sense of humour. Every fact about the chart
 // comes from the engine (astro.js / whatif.js); the jokes are the commentator's own.
+import { moonLight } from './stats.js';
 import { SIGNS, PLANETS, HOUSE_TOPIC, HOUSE_SHORT, dignity, rulerOf, signOf, sep, ordinal, fmtDeg, norm, elementOf } from './astro.js';
 
 // (each line reads either way: {w}verb → "would verb" / "verb", {a|b} → "would a" / "b")
@@ -218,7 +219,7 @@ export class Astrologer {
   }
 
   moon(c) {
-    const ph = c.general.moonphase;
+    const ph = moonLight(c).phase;
     return { text: `The Moon is in its ${ph} phase, in ${SIGNS[signOf(c.objects.Moon.lon)]}. ${mood(MOON[signOf(c.objects.Moon.lon)], false)}`, prio: 4, focus: ['Moon'] };
   }
 
@@ -311,8 +312,9 @@ export class Astrologer {
   }
 
   // ---- when nothing has been said for a while
-  idle(c, wi) {
+  idle(c, wi, st) {
     const opts = [];
+    if (st) opts.push([2.2, () => this.statNote(c, st)]);
     const planetsLeft = PLANETS.filter((p) => !this.told.has(`pl${p}`));
     if (planetsLeft.length) opts.push([3, () => { const p = pick(planetsLeft, this.rnd); this.told.add(`pl${p}`); return this.planet(c, p); }]);
     opts.push([4, () => this.nextWhatIf(c, wi)]);
@@ -333,6 +335,35 @@ export class Astrologer {
       if (!opts.length) break;
     }
     return null;
+  }
+
+  // ---- the numbers: dignities, the hour, the Moon's course, the balance
+  statNote(c, st) {
+    const notes = [];
+    const by = [...st.planets].sort((a, b) => b.ess.score - a.ess.score), best = by[0], worst = by[by.length - 1];
+    if (best.ess.score >= 4) notes.push(['best', () => ({ text: `By essential dignity your strongest planet is ${the(best.p)}, scoring plus ${best.ess.score}: ${best.ess.tags.join(', ')}. In the old books, that is the one who pays the bills.`, prio: 5, focus: [best.p] })]);
+    if (worst.ess.score <= -5) notes.push(['worst', () => ({ text: `${cap(the(worst.p))} scores minus ${-worst.ess.score}${worst.ess.peregrine ? ' – peregrine, which means wandering: no dignity at all where it stands, a planet without a fixed address' : `: ${worst.ess.tags.join(', ')}`}. Do not worry, darling. Plenty of wanderers end up running the place.`, prio: 5, focus: [worst.p] })]);
+    for (let i = 0; i < st.planets.length; i++) for (let j = i + 1; j < st.planets.length; j++) {
+      const a = st.planets[i], b = st.planets[j];
+      if (a.ess.ruler === b.p && b.ess.ruler === a.p) notes.push([`rec${a.p}${b.p}`, () => ({ text: `${cap(the(a.p))} and ${the(b.p)} are in mutual reception: each stands in the other’s sign, like two neighbours who have swapped house keys. They help each other out.`, prio: 6, focus: [a.p, b.p] })]);
+    }
+    if (st.hour && !st.hour.none) {
+      const FLAV = { Sun: 'an hour for kings and for being noticed', Moon: 'an hour for journeys and for change', Mercury: 'an hour for letters, deals and clever talk', Venus: 'an hour for love, music and nice shoes', Mars: 'an hour for quarrels and for courage', Jupiter: 'an hour for luck, law and generosity', Saturn: 'an hour for patience, buildings and long plans' };
+      notes.push(['hour', () => ({ text: `You arrived on the day of ${the(st.hour.dayLord)}, in the hour of ${the(st.hour.hourLord)} – ${FLAV[st.hour.hourLord]}, the almanacs say. The ${ordinal(st.hour.hour)} planetary hour, counted from ${st.hour.diurnal ? 'sunrise' : 'sunset'}.`, prio: 5, focus: [st.hour.hourLord] })]);
+    }
+    if (st.voc) {
+      if (st.voc.void) notes.push(['voc', () => ({ text: `Your Moon was void of course: no more aspects before it changed sign. Traditionally that means nothing comes of the matter. Clearly the matter was you, and here you are.`, prio: 6, focus: ['Moon'] })]);
+      else if (st.voc.next) notes.push(['voc', () => ({ text: `The Moon’s next appointment, after you were born: a ${st.voc.next.aspect} to ${the(st.voc.next.planet)}. Astrologers read the Moon’s next aspect as where things are heading.`, prio: 5, focus: ['Moon', st.voc.next.planet] })]);
+    }
+    const EL = ['fire', 'earth', 'air', 'water'], el = st.balance.el, top = el.indexOf(Math.max(...el)), none = el.indexOf(0);
+    const LEAN = ['enthusiasm first, details later', 'feet on the ground and a sensible coat', 'ideas, talk, and a slight draught', 'deep feeling and a box of tissues'];
+    notes.push(['el', () => ({ text: `Count the elements and your chart leans ${EL[top]}: ${el[top]} points of it. That means ${LEAN[top]}.${none >= 0 ? ` And not one point of ${EL[none]}. You will have to borrow some from your friends.` : ''}`, prio: 4, focus: [] })]);
+    notes.push(['sect', () => ({ text: `${st.sect.diurnal ? 'A day chart' : 'A night chart'}, so ${the(st.sect.benefic)} is your benefic of the sect, and ${the(st.sect.contrary)} is the troublemaker contrary to the sect. Every chart has one. Keep an eye on it.`, prio: 4, focus: [st.sect.benefic, st.sect.contrary] })]);
+    const fresh = notes.filter(([k]) => !this.told.has(`st${k}`));
+    if (!fresh.length) return null;
+    const [k, f] = fresh[Math.floor(this.rnd() * fresh.length) % fresh.length];
+    this.told.add(`st${k}`);
+    return f();
   }
 
   // ---- the sky moving (time playing, or a step): what changed

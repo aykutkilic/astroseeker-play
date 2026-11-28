@@ -7,6 +7,7 @@
 html, body { margin: 0; height: 100%; overflow: hidden; background: #05030d; color: var(--ink); font: 15px/1.4 "Avenir Next", "Trebuchet MS", system-ui, sans-serif; -webkit-tap-highlight-color: transparent; }
 #sky { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
 #sky:active { cursor: grabbing; }
+#chart2d { position: fixed; inset: 0; width: 100%; height: 100%; display: block; background: radial-gradient(ellipse at 40% 45%, #1d1442 0%, #0b0720 55%, #05030d 100%); }
 button, select, input { font: inherit; color: inherit; }
 button { cursor: pointer; }
 [hidden] { display: none !important; }
@@ -51,15 +52,6 @@ select option { background: #1a1236; }
 .bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #ff7ac8, #4ad6ff); transition: width .3s; }
 
 /* legend */
-#legend { position: fixed; z-index: 7; right: calc(12px + var(--safe-r)); top: calc(64px + var(--safe-t)); padding: 10px 12px; width: 236px; font-size: 13px; }
-#legend ul { list-style: none; margin: 6px 0 0; padding: 0; }
-#legend.closed ul { display: none; }
-#legend li { display: grid; grid-template-columns: 22px 1fr auto; gap: 6px; align-items: center; padding: 3px 4px; border-radius: 8px; cursor: pointer; }
-#legend li:hover, #legend li.on { background: rgba(159, 248, 255, .12); }
-#legend .g { font: 18px/1 "Apple Symbols", "Segoe UI Symbol", serif; text-align: center; }
-#legend .h { color: var(--muted); font-size: 11.5px; }
-#legend .r { color: #ffb0d0; font-weight: 700; }
-#legend hr { border: 0; border-top: 1px solid var(--line); margin: 5px 0; }
 
 /* Celeste */
 #celeste { position: fixed; z-index: 9; left: calc(14px + var(--safe-l)); bottom: calc(96px + var(--safe-b)); display: flex; align-items: flex-end; gap: 10px; pointer-events: none; }
@@ -85,8 +77,6 @@ select option { background: #1a1236; }
 @keyframes rise2 { from { opacity: 0; transform: translate(-50%, -6px); } }
 
 @media (max-width: 760px) {
-  #legend { top: auto; bottom: calc(118px + var(--safe-b)); width: 200px; }
-  #legend.closed { width: auto; }
   #chip { max-width: calc(100vw - 24px); top: calc(60px + var(--safe-t)); }
   #celeste { bottom: calc(108px + var(--safe-b)); }
   #orbBtn { width: 72px; height: 72px; }
@@ -95,4 +85,55 @@ select option { background: #1a1236; }
   #time .btns { flex-wrap: wrap; justify-content: center; }
   #time button[data-step="-10"], #time button[data-step="10"] { display: none; }
   .pill { padding: 7px 11px; font-size: 13px; }
+}
+
+/* the views */
+.seg { display: flex; border-radius: 999px; padding: 3px; gap: 2px; }
+.seg button { background: none; border: 0; border-radius: 999px; padding: 6px 11px; font-weight: 600; white-space: nowrap; color: var(--muted); }
+.seg button.on { background: rgba(159, 248, 255, .16); color: var(--ink); box-shadow: inset 0 0 0 1px rgba(159, 248, 255, .35); }
+.seg button:hover { color: var(--ink); }
+#isoTurn { position: fixed; z-index: 8; right: calc(12px + var(--safe-r)); bottom: calc(14px + var(--safe-b)); }
+#isoTurn button { font-size: 18px; padding: 6px 13px; }
+
+/* the chart panel */
+#panel { position: fixed; z-index: 7; right: calc(12px + var(--safe-r)); top: calc(62px + var(--safe-t)); width: 344px; max-height: calc(100vh - 160px - var(--safe-t) - var(--safe-b)); display: flex; flex-direction: column; font-size: 13px; overflow: hidden; }
+#panel .ph { display: flex; align-items: center; gap: 4px; padding: 6px 8px 4px; border-bottom: 1px solid var(--line); }
+#panel nav { display: flex; flex-wrap: wrap; gap: 2px; flex: 1; }
+#panel nav button { background: none; border: 0; padding: 4px 7px; border-radius: 8px; font-size: 12px; font-weight: 700; color: var(--muted); }
+#panel nav button.on { color: var(--ink); background: rgba(159, 248, 255, .14); }
+#panel .fold { font-size: 14px; padding: 2px 6px; }
+#panel .pb { overflow: auto; padding: 8px 10px 10px; }
+#panel.closed .pb { display: none; }
+#panel.closed { width: auto; }
+#panel.closed nav button:not(.on) { display: none; }
+#panel h4 { margin: 10px 0 4px; font-size: 11px; letter-spacing: 1.2px; text-transform: uppercase; color: var(--accent2); }
+#panel p { margin: 4px 0; }
+#panel small { color: var(--muted); }
+#panel .note { font-size: 11px; color: var(--muted); margin-top: 8px; }
+#panel .wheel { display: block; margin: 2px auto 6px; cursor: pointer; }
+#panel .wsum p { margin: 3px 0; }
+#panel .lnk { color: var(--accent2); cursor: pointer; font-weight: 600; }
+.t { width: 100%; border-collapse: collapse; }
+.t td { padding: 4px 4px; vertical-align: top; border-bottom: 1px solid rgba(190, 170, 255, .1); }
+.t tr[data-n] { cursor: pointer; }
+.t tr[data-n]:hover, .t tr.on { background: rgba(159, 248, 255, .1); }
+.t.mini td { padding: 2px 4px; }
+.t .gl { font: 17px/1.1 "Apple Symbols", "Segoe UI Symbol", serif; text-align: center; width: 22px; }
+.sg { font-family: "Apple Symbols", "Segoe UI Symbol", serif; }
+.score { display: inline-block; min-width: 30px; text-align: center; padding: 1px 6px; border-radius: 8px; font-weight: 800; background: rgba(255, 255, 255, .08); }
+.score.good, b.good { color: #8dffb0; } .score.bad { color: #ff8f9f; }
+.warn { color: #ffcf7a; font-style: normal; }
+.r { color: #ffb0d0; }
+.bar2 { display: grid; grid-template-columns: 64px 1fr 20px; grid-template-rows: auto auto; align-items: center; column-gap: 6px; margin: 4px 0; }
+.bar2 span { text-transform: capitalize; font-weight: 600; }
+.bar2 i { display: block; height: 8px; border-radius: 4px; min-width: 2px; }
+.bar2 b { text-align: right; }
+.bar2 small { grid-column: 2 / 4; font-size: 11px; }
+.moonrow { display: flex; gap: 10px; align-items: center; margin: 2px 0 8px; }
+.moonico { width: 38px; height: 38px; border-radius: 50%; flex: none; box-shadow: 0 0 14px rgba(243, 239, 224, .35), inset -2px -2px 6px rgba(0, 0, 0, .35); }
+@media (max-width: 760px) {
+  #panel { top: calc(106px + var(--safe-t)); width: min(344px, calc(100vw - 24px)); max-height: 46vh; }
+  #celeste { bottom: calc(150px + var(--safe-b)); }
+  #views button { padding: 6px 8px; font-size: 12px; }
+  #isoTurn { bottom: calc(110px + var(--safe-b)); }
 }

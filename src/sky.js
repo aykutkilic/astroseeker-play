@@ -3,9 +3,10 @@
 // the houses, the stars, the Milky Way, and the seven planets as cartoon characters who
 // sleep when they are below the horizon. Everything is placed from the engine's chart.
 import * as THREE from '../vendor/three.module.min.js';
-import { SIGNS, SIGN_GLYPH, ELEMENT_COLOR, PLANETS, GLYPH, norm, elementOf } from './astro.js';
+import { SIGNS, SIGN_GLYPH, ELEMENT_COLOR, PLANETS, GLYPH, norm, elementOf, signOf } from './astro.js';
 import * as T from './textures.js';
 import { NOISE } from './orb.js';
+import { Post } from './post.js';
 
 export const R = 10;                 // the celestial sphere
 const RP = R * 0.86;                 // the planets ride a little inside the glass
@@ -14,6 +15,8 @@ const RH = R * 0.93;                 // the house band
 const DEG = Math.PI / 180;
 const SIZE = { Sun: 0.95, Moon: 0.72, Mercury: 0.46, Venus: 0.6, Mars: 0.56, Jupiter: 0.92, Saturn: 0.78 };
 const TINT = { Sun: 0xffc23a, Moon: 0xcfd6ff, Mercury: 0xd9b48a, Venus: 0xffb3d1, Mars: 0xff5a3c, Jupiter: 0xffb070, Saturn: 0xf0d58a, 'North Node': 0x9d7bff, 'South Node': 0x5fd0c0, 'Pars Fortuna': 0xffd23f };
+// (a point's size in pixels, for perspective and orthographic cameras alike)
+const PSIZE = 'float psz(vec4 mv){ return isOrthographic ? projectionMatrix[1][1] * 14. : projectionMatrix[1][1] * 12.3 / -mv.z; }';
 const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 const angDiff = (a, b) => ((((b - a) % 360) + 540) % 360) - 180;
 
@@ -37,8 +40,11 @@ export class Sky {
     r.setPixelRatio(Math.min(2, devicePixelRatio || 1));
     r.toneMapping = THREE.ACESFilmicToneMapping; r.toneMappingExposure = 1.05;
     r.outputColorSpace = THREE.SRGBColorSpace;
+    r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFSoftShadowMap;
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(42, 1, 0.05, 1200);
+    this.persp = this.camera = new THREE.PerspectiveCamera(42, 1, 0.05, 1200);
+    this.ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, -200, 400);
+    this.post = new Post(r);
     this.clock = new THREE.Clock();
     this.t = 0;
     this.day = 1; this.sunAlt = 30;
@@ -62,7 +68,7 @@ export class Sky {
     this.buildPlanets();
     this.buildAngles();
     this.buildFx();
-    this.controls = new Controls(this.camera, canvas, this);
+    this.controls = new Controls(canvas, this);
     this.resize();
     addEventListener('resize', () => this.resize());
   }
@@ -70,7 +76,9 @@ export class Sky {
   resize() {
     const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
     this.renderer.setSize(w, h, false);
-    this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
+    this.persp.aspect = w / h; this.persp.updateProjectionMatrix();
+    const H = 13.5, A = w / h; Object.assign(this.ortho, { left: -H * A, right: H * A, top: H, bottom: -H }); this.ortho.updateProjectionMatrix();
+    this.post.resize(w, h);
   }
 
   // ---- the parts -----------------------------------------------------------------------
@@ -101,7 +109,8 @@ export class Sky {
     const rt = new THREE.WebGLCubeRenderTarget(1024); rt.texture.colorSpace = THREE.SRGBColorSpace;
     const cc = new THREE.CubeCamera(1, 1000, rt);
     this.spaceU.uTime.value = 40; cc.update(this.renderer, bg);
-    this.scene.background = rt.texture;
+    this.bgCube = this.scene.background = rt.texture;
+    this.bg2d = T.nebula();
     m.dispose();
   }
 
@@ -110,11 +119,16 @@ export class Sky {
     this.hemi = new THREE.HemisphereLight(0xbfe3ff, 0x3a2a55, 0.6); this.scene.add(this.hemi);
     this.sunLight = new THREE.PointLight(0xfff1d0, 2.4, 0, 0); this.scene.add(this.sunLight);
     this.moonLight = new THREE.DirectionalLight(0x8fa8ff, 0.5); this.moonLight.position.set(-3, 10, 4); this.scene.add(this.moonLight);
+    // the Sun's light on the island, with shadows (only while it is up)
+    const sh = (this.sunShadow = new THREE.DirectionalLight(0xfff1d0, 1.1));
+    sh.castShadow = true; sh.shadow.mapSize.set(1024, 1024); sh.shadow.bias = -0.0015; sh.shadow.normalBias = 0.02;
+    Object.assign(sh.shadow.camera, { left: -4, right: 4, top: 4, bottom: -4, near: 1, far: 40 });
+    this.scene.add(sh, sh.target);
   }
 
   buildDome() {
     this.domeU = { uDay: { value: 1 }, uTwi: { value: 0 }, uSun: { value: new THREE.Vector3(0, 1, 0) }, uTime: { value: 0 } };
-    const vs = 'varying vec3 vP; varying vec3 vN; varying vec3 vV; void main(){ vP = position; vN = normalize(normalMatrix * normal); vec4 mv = modelViewMatrix * vec4(position,1.); vV = normalize(-mv.xyz); gl_Position = projectionMatrix * mv; }';
+    const vs = 'varying vec3 vP; varying vec3 vN; varying vec3 vV; void main(){ vP = position; vN = normalize(normalMatrix * normal); vec4 mv = modelViewMatrix * vec4(position,1.); vV = isOrthographic ? vec3(0., 0., 1.) : normalize(-mv.xyz); gl_Position = projectionMatrix * mv; }';
     const dome = new THREE.ShaderMaterial({
       uniforms: this.domeU, transparent: true, depthWrite: false, side: THREE.DoubleSide,
       vertexShader: vs,
@@ -132,6 +146,8 @@ export class Sky {
           float fres = pow(1. - abs(dot(vN, vV)), 2.5);
           float a = .10 + .22 * (1. - h) + fres * .5 + g * .10;
           col += vec3(.7,.85,1.) * (fres * .55 + g * .25);
+          float glint = pow(max(dot(reflect(-vV, vN), normalize(vec3(-.45, .75, .5))), 0.), 70.) + pow(max(dot(reflect(-vV, vN), normalize(vec3(.6, .35, .7))), 0.), 160.) * .6;
+          col += vec3(1.) * glint; a += glint * .6;
           gl_FragColor = vec4(col, a * (gl_FrontFacing ? 1. : .55));
         }`,
     });
@@ -172,8 +188,9 @@ export class Sky {
 
   buildIsland() {
     const g = (this.island = new THREE.Group()); this.scene.add(g);
+    this.pondAt = new THREE.Vector3(Math.cos(0.85) * 1.9, 0, Math.sin(0.85) * 1.9);
     const top = new THREE.Mesh(new THREE.CylinderGeometry(3, 3.1, 0.5, 48), [toon(0x7a5232), toon(0x67c25a), toon(0x5a3a22)]);
-    top.position.y = -0.25; g.add(top); outline(top, 1.03);
+    top.position.y = -0.25; top.receiveShadow = true; g.add(top); outline(top, 1.03);
     const rock = new THREE.Mesh(new THREE.ConeGeometry(3.05, 3.4, 12, 3), toon(0x6b4a3a));
     rock.rotation.x = Math.PI; rock.position.y = -2.2;
     const pos = rock.geometry.attributes.position;
@@ -184,6 +201,7 @@ export class Sky {
       const a = i * 0.9 + 0.4, d = 1.8 + (i % 3) * 0.35, tr = new THREE.Group();
       const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 0.35, 6), toon(0x6b4423)); trunk.position.y = 0.17;
       const crown = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.8, 8), toon(i % 2 ? 0x2f9e5b : 0x3fbf6a)); crown.position.y = 0.7; outline(crown, 1.08);
+      trunk.castShadow = crown.castShadow = true; crown.receiveShadow = true;
       tr.add(trunk, crown); tr.position.set(Math.cos(a) * d, 0, Math.sin(a) * d); tr.scale.setScalar(0.8 + (i % 3) * 0.2); g.add(tr);
     }
     // a cottage with a window that lights up at night
@@ -192,10 +210,12 @@ export class Sky {
     const roof = new THREE.Mesh(new THREE.ConeGeometry(0.66, 0.5, 4), toon(0xd9534f)); roof.position.y = 0.8; roof.rotation.y = Math.PI / 4; outline(roof, 1.05);
     this.window = new THREE.Mesh(new THREE.PlaneGeometry(0.2, 0.2), new THREE.MeshBasicMaterial({ color: 0xffd36a }));
     this.window.position.set(0, 0.3, 0.33);
+    walls.castShadow = roof.castShadow = true; walls.receiveShadow = true;
     house.add(walls, roof, this.window); house.position.set(-1.6, 0, 1.1); house.rotation.y = 0.6; g.add(house);
+    this.buildIslandDetail(g);
     // the astrologer, in a pointy hat, with a telescope
     const me = (this.observer = new THREE.Group());
-    const robe = new THREE.Mesh(new THREE.ConeGeometry(0.3, 0.85, 16), toon(0x5b3fb0)); robe.position.y = 0.42; outline(robe, 1.06);
+    const robe = new THREE.Mesh(new THREE.ConeGeometry(0.3, 0.85, 16), toon(0x5b3fb0)); robe.position.y = 0.42; outline(robe, 1.06); robe.castShadow = true;
     const head = new THREE.Mesh(new THREE.SphereGeometry(0.17, 20, 14), toon(0xffd7b5)); head.position.y = 0.95; outline(head, 1.08);
     const hat = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.6, 16), toon(0x24206b)); hat.position.y = 1.32; hat.rotation.z = 0.15; outline(hat, 1.06);
     const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.03, 20), toon(0x24206b)); brim.position.y = 1.06;
@@ -220,6 +240,53 @@ export class Sky {
     this.cloudMat = cm;
   }
 
+  buildIslandDetail(g) {
+    // a stone circle round the astrologer
+    const stone = toon(0x9a96a8);
+    for (let i = 0; i < 10; i++) {
+      if (i === 7) continue; // (the way in)
+      const a = (i / 10) * Math.PI * 2, s = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.44 + (i % 3) * 0.05, 0.1), stone);
+      s.position.set(Math.cos(a) * 0.82, 0.22, Math.sin(a) * 0.82); s.rotation.y = -a; s.rotation.z = (i % 2 ? 1 : -1) * 0.04;
+      s.castShadow = s.receiveShadow = true; outline(s, 1.08); g.add(s);
+      if (i % 3 === 0 && i < 9) { const l = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.08, 0.44), stone); const b = a + Math.PI / 10; l.position.set(Math.cos(b) * 0.82, 0.5, Math.sin(b) * 0.82); l.rotation.y = -b; l.castShadow = true; outline(l, 1.1); g.add(l); }
+    }
+    // boulders on the rim
+    for (let i = 0; i < 7; i++) { const a = i * 0.93 + 0.1, r = new THREE.Mesh(new THREE.DodecahedronGeometry(0.12 + (i % 3) * 0.06, 0), toon(0x8a8296)); r.position.set(Math.cos(a) * 2.78, 0.06, Math.sin(a) * 2.78); r.rotation.set(i, i * 2, 0); r.castShadow = true; outline(r, 1.1); g.add(r); }
+    // flowers
+    const F = 140, fl = new THREE.InstancedMesh(new THREE.SphereGeometry(0.035, 6, 5), new THREE.MeshToonMaterial({ gradientMap: GRAD }), F), m = new THREE.Matrix4(), col = new THREE.Color();
+    for (let i = 0, k = 0; i < 400 && k < F; i++) {
+      const a = Math.random() * Math.PI * 2, d = 1.05 + Math.random() * 1.85, x = Math.cos(a) * d, z = Math.sin(a) * d;
+      if (Math.hypot(x + 1.6, z - 1.1) < 0.6 || Math.hypot(x - this.pondAt.x, z - this.pondAt.z) < 0.6) continue;
+      m.makeTranslation(x, 0.03, z); fl.setMatrixAt(k, m); fl.setColorAt(k, col.setHex([0xff7ab8, 0xffe066, 0xffffff, 0xb48bff, 0xff9a5c][k % 5])); k++;
+    }
+    g.add(fl);
+    // a pond, a brook and a waterfall over the edge
+    this.waterU = { uTime: { value: 0 } };
+    const water = (alpha = 0.9) => new THREE.ShaderMaterial({ uniforms: this.waterU, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+      vertexShader: 'varying vec2 vU; void main(){ vU = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.); }',
+      fragmentShader: `uniform float uTime; varying vec2 vU; void main(){ float w = sin(vU.x * 30. + uTime * 2.) * sin(vU.y * 24. - uTime * 3.); vec3 c = mix(vec3(.15,.55,.9), vec3(.75,.95,1.), smoothstep(.6, 1., w)); gl_FragColor = vec4(c, ${alpha.toFixed(2)}); }` });
+    const pa = this.pondAt, pond = new THREE.Mesh(new THREE.CircleGeometry(0.42, 32), water());
+    pond.rotation.x = -Math.PI / 2; pond.position.set(pa.x, 0.012, pa.z); g.add(pond);
+    const edgeA = Math.atan2(pa.z, pa.x), len = 3.02 - Math.hypot(pa.x, pa.z);
+    const brook = new THREE.Mesh(new THREE.PlaneGeometry(len, 0.18), water());
+    brook.rotation.x = -Math.PI / 2; brook.rotation.z = -edgeA; brook.position.set(Math.cos(edgeA) * (Math.hypot(pa.x, pa.z) + len / 2), 0.014, Math.sin(edgeA) * (Math.hypot(pa.x, pa.z) + len / 2)); g.add(brook);
+    const fall = new THREE.Mesh(new THREE.PlaneGeometry(0.22, 3.4, 1, 1), new THREE.ShaderMaterial({ uniforms: this.waterU, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+      vertexShader: 'varying vec2 vU; void main(){ vU = uv; vec3 p = position; p.z += (1. - uv.y) * (1. - uv.y) * .35; gl_Position = projectionMatrix * modelViewMatrix * vec4(p,1.); }',
+      fragmentShader: 'uniform float uTime; varying vec2 vU; void main(){ float s = fract(vU.x * 3. + sin(vU.x * 20.) * .2 + (vU.y + uTime * 1.4) * 2.); float streak = smoothstep(.0, .2, s) * smoothstep(1., .5, s); vec3 c = mix(vec3(.4,.75,1.), vec3(1.), streak); gl_FragColor = vec4(c, (.55 + .35 * streak) * smoothstep(0., .35, vU.y) * smoothstep(.0, .15, vU.x) * smoothstep(1., .85, vU.x)); }' }));
+    fall.position.set(Math.cos(edgeA) * 3.08, -1.7, Math.sin(edgeA) * 3.08); fall.rotation.y = -edgeA + Math.PI / 2; g.add(fall);
+    this.fallFoot = new THREE.Vector3(Math.cos(edgeA) * 3.35, -3.3, Math.sin(edgeA) * 3.35);
+    // little rocks floating under the island
+    this.floaters = [];
+    for (let i = 0; i < 6; i++) { const r = new THREE.Mesh(new THREE.DodecahedronGeometry(0.18 + Math.random() * 0.22, 0), toon(0x6b4a3a)); outline(r, 1.08); const top = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.18, 0.06, 7), toon(0x67c25a)); top.position.y = 0.16; r.add(top); r.userData = { a: (i / 6) * Math.PI * 2, r: 3.6 + Math.random() * 1.2, y: -1 - Math.random() * 1.8, s: 0.05 + Math.random() * 0.08 }; g.add(r); this.floaters.push(r); }
+    // lanterns that glow at night
+    this.lanterns = [];
+    for (const [x, z] of [[-1.05, 0.55], [-0.55, 1.6], [1.25, -0.6], [0.2, -1.5]]) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.03, 0.5, 6), toon(0x3a2a20)); post.position.set(x, 0.25, z); post.castShadow = true; g.add(post);
+      const glowS = new THREE.Sprite(new THREE.SpriteMaterial({ map: T.glow(0xffc86a), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending })); glowS.position.set(x, 0.55, z); glowS.scale.setScalar(0.5); g.add(glowS); this.lanterns.push(glowS);
+      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffd98a })); bulb.position.set(x, 0.53, z); g.add(bulb);
+    }
+  }
+
   buildStars() {
     // a few thousand background stars on the sphere, and the Milky Way along the galactic plane
     const n = 2600, pos = new Float32Array(n * 3), seed = new Float32Array(n), size = new Float32Array(n);
@@ -231,9 +298,9 @@ export class Sky {
     this.starU = { uTime: { value: 0 }, uNight: { value: 0 }, uPx: { value: this.renderer.getPixelRatio() } };
     const pts = (geo, frag, add = true) => new THREE.Points(geo, new THREE.ShaderMaterial({
       uniforms: this.starU, transparent: true, depthWrite: false, blending: add ? THREE.AdditiveBlending : THREE.NormalBlending,
-      vertexShader: /* glsl */ `attribute float aSeed; attribute float aSize; attribute vec3 aColor; uniform float uTime, uPx; varying float vTw; varying vec3 vC;
+      vertexShader: /* glsl */ `attribute float aSeed; attribute float aSize; attribute vec3 aColor; uniform float uTime, uPx; varying float vTw; varying vec3 vC; ${PSIZE}
         void main(){ vec4 mv = modelViewMatrix * vec4(position, 1.); vTw = .55 + .45 * sin(uTime * (1.5 + aSeed * 3.) + aSeed * 60.); vC = aColor;
-          gl_PointSize = aSize * uPx * (32. / -mv.z); gl_Position = projectionMatrix * mv; }`,
+          gl_PointSize = aSize * uPx * psz(mv); gl_Position = projectionMatrix * mv; }`,
       fragmentShader: frag,
     }));
     const geo = new THREE.BufferGeometry();
@@ -300,6 +367,10 @@ export class Sky {
     // the ecliptic itself: the Sun's road
     const ep = []; for (let i = 0; i <= 256; i++) { const v = eclVec((i / 256) * 360, 0, RZ); ep.push(v); }
     this.ecl.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(ep), new THREE.LineBasicMaterial({ color: 0xffe9a8, transparent: true, opacity: 0.7 })));
+    const tk = [];
+    for (let d = 0; d < 360; d++) { const top = d % 30 === 0 ? 8.5 : d % 10 === 0 ? 3.9 : d % 5 === 0 ? 3.2 : 2.7; tk.push(eclVec(d, 2.2, RZ * 0.999), eclVec(d, top, RZ * 0.999)); }
+    this.ecl.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(tk), new THREE.LineBasicMaterial({ color: 0xfff4d0, transparent: true, opacity: 0.55, depthWrite: false })));
+    for (const b of [2.2, 8.5]) { const rim = []; for (let i = 0; i <= 256; i++) rim.push(eclVec((i / 256) * 360, b, RZ * 0.999)); this.ecl.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(rim), new THREE.LineBasicMaterial({ color: 0xffe9a8, transparent: true, opacity: 0.45 }))); }
   }
 
   buildHouses() {
@@ -354,7 +425,14 @@ export class Sky {
     const glowT = {};
     for (const p of PLANETS) {
       const r = SIZE[p], g = new THREE.Group();
-      const body = new THREE.Mesh(new THREE.SphereGeometry(r, 40, 28), p === 'Sun' ? new THREE.MeshBasicMaterial({ map: T.skin(p) }) : toon(0xffffff, { map: T.skin(p) }));
+      const sk = p === 'Sun' ? null : T.skin(p);
+      const body = new THREE.Mesh(new THREE.SphereGeometry(r, 64, 40), p === 'Sun' ? this.sunMaterial() : toon(0xffffff, { map: sk, ...(['Moon', 'Mercury', 'Mars'].includes(p) ? { bumpMap: sk, bumpScale: 3 } : {}) }));
+      if (p !== 'Sun') {
+        const atm = new THREE.Mesh(new THREE.SphereGeometry(r * 1.1, 48, 32), new THREE.ShaderMaterial({ uniforms: { uC: { value: new THREE.Color(TINT[p]) } }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+          vertexShader: 'varying vec3 vN; varying vec3 vV; void main(){ vN = normalize(normalMatrix * normal); vec4 mv = modelViewMatrix * vec4(position,1.); vV = isOrthographic ? vec3(0.,0.,1.) : normalize(-mv.xyz); gl_Position = projectionMatrix * mv; }',
+          fragmentShader: 'uniform vec3 uC; varying vec3 vN; varying vec3 vV; void main(){ float f = pow(1. - max(dot(vN, vV), 0.), 2.6); gl_FragColor = vec4(uC * f * 1.3, 1.); }' }));
+        body.add(atm);
+      }
       body.userData.pick = p; this.pickables.push(body);
       outline(body, 1.07);
       g.add(body);
@@ -400,6 +478,18 @@ export class Sky {
     cg.add(ch, coin); this.scene.add(cg); this.points['Pars Fortuna'] = { g: cg, coin, world: new THREE.Vector3() };
   }
 
+  sunMaterial() {
+    return new THREE.ShaderMaterial({ uniforms: { uTime: this.domeU.uTime },
+      vertexShader: 'varying vec3 vP; varying vec3 vN; varying vec3 vV; void main(){ vP = position; vN = normalize(normalMatrix * normal); vec4 mv = modelViewMatrix * vec4(position,1.); vV = isOrthographic ? vec3(0.,0.,1.) : normalize(-mv.xyz); gl_Position = projectionMatrix * mv; }',
+      fragmentShader: `uniform float uTime; varying vec3 vP; varying vec3 vN; varying vec3 vV; ${NOISE}
+        void main(){ vec3 p = normalize(vP) * 3.;
+          float n = snoise(p + vec3(0., uTime * .15, 0.)) * .5 + snoise(p * 2.7 - vec3(uTime * .2)) * .3 + snoise(p * 8. + uTime * .3) * .2;
+          float mu = max(dot(vN, vV), 0.);
+          vec3 col = mix(vec3(1., .42, .06), vec3(1., .95, .6), smoothstep(-.45, .65, n));
+          col *= .62 + .38 * pow(mu, .45); col += vec3(1., .55, .15) * pow(1. - mu, 3.) * .5;
+          gl_FragColor = vec4(col * 1.12, 1.); }` });
+  }
+
   buildAngles() {
     this.angles = {};
     const def = { Asc: ['ASC', '#ff9a3c'], MC: ['MC', '#ffd23f'], Desc: ['DSC', '#9fb7ff'], IC: ['IC', '#9fb7ff'] };
@@ -423,7 +513,7 @@ export class Sky {
     g.setAttribute('position', new THREE.BufferAttribute(this.pPos, 3)); g.setAttribute('aColor', new THREE.BufferAttribute(this.pCol, 3)); g.setAttribute('aLife', new THREE.BufferAttribute(this.pLife, 1)); g.setAttribute('aSize', new THREE.BufferAttribute(this.pSize, 1));
     this.particles = new THREE.Points(g, new THREE.ShaderMaterial({
       uniforms: { uPx: { value: this.renderer.getPixelRatio() } }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-      vertexShader: 'attribute vec3 aColor; attribute float aLife; attribute float aSize; uniform float uPx; varying vec3 vC; varying float vL; void main(){ vC = aColor; vL = aLife; vec4 mv = modelViewMatrix * vec4(position,1.); gl_PointSize = aSize * uPx * (30. / -mv.z) * (0.4 + aLife); gl_Position = projectionMatrix * mv; }',
+      vertexShader: `attribute vec3 aColor; attribute float aLife; attribute float aSize; uniform float uPx; varying vec3 vC; varying float vL; ${PSIZE} void main(){ vC = aColor; vL = aLife; vec4 mv = modelViewMatrix * vec4(position,1.); gl_PointSize = aSize * uPx * psz(mv) * 0.94 * (0.4 + aLife); gl_Position = projectionMatrix * mv; }`,
       fragmentShader: 'varying vec3 vC; varying float vL; void main(){ vec2 c = gl_PointCoord - .5; float d = length(c); float a = smoothstep(.5, .0, d) + max(0., .04 - abs(c.x * c.y) * 3.) * 8.; if (vL <= 0.) discard; gl_FragColor = vec4(vC * a * min(1., vL * 2.), 1.); }',
     }));
     this.particles.frustumCulled = false; this.scene.add(this.particles);
@@ -436,7 +526,7 @@ export class Sky {
       geo.setAttribute('aT', new THREE.BufferAttribute(new Float32Array(n).map((_, k) => k / (n - 1)), 1));
       const m = new THREE.Points(geo, new THREE.ShaderMaterial({
         uniforms: { uA: { value: 0 }, uPx: { value: this.renderer.getPixelRatio() } }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-        vertexShader: 'attribute float aT; uniform float uPx; varying float vT; void main(){ vT = aT; vec4 mv = modelViewMatrix * vec4(position,1.); gl_PointSize = (1. - aT) * 9. * uPx * (30. / -mv.z) + 1.; gl_Position = projectionMatrix * mv; }',
+        vertexShader: `attribute float aT; uniform float uPx; varying float vT; ${PSIZE} void main(){ vT = aT; vec4 mv = modelViewMatrix * vec4(position,1.); gl_PointSize = (1. - aT) * 9. * uPx * psz(mv) * 0.94 + 1.; gl_Position = projectionMatrix * mv; }`,
         fragmentShader: 'uniform float uA; varying float vT; void main(){ float d = length(gl_PointCoord - .5); gl_FragColor = vec4(vec3(1., .95, .8) * smoothstep(.5, 0., d) * (1. - vT) * uA, 1.); }',
       }));
       m.frustumCulled = false; m.visible = false; this.scene.add(m);
@@ -459,7 +549,7 @@ export class Sky {
     const F = 40, fp = new Float32Array(F * 3);
     this.flies = Array.from({ length: F }, () => ({ a: Math.random() * 7, r: 0.6 + Math.random() * 2.2, y: 0.2 + Math.random() * 1.2, s: 0.2 + Math.random() * 0.6 }));
     const fg = new THREE.BufferGeometry(); fg.setAttribute('position', new THREE.BufferAttribute(fp, 3));
-    this.fireflies = new THREE.Points(fg, new THREE.PointsMaterial({ color: 0xd8ff6a, size: 0.12, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, map: T.glow(0xffffff) }));
+    this.fireflies = new THREE.Points(fg, this.softPoints(0xd8ff6a, 4.5)); this.fireflies.frustumCulled = false;
     this.scene.add(this.fireflies);
     // the spotlight from the astrologer to whatever is talked about
     this.beamU = { uTime: { value: 0 }, uA: { value: 0 }, uColor: { value: new THREE.Color(0xfff2b0) } };
@@ -476,12 +566,20 @@ export class Sky {
     // the what-if ghost: a ring on the ecliptic, a label, and a dotted arc from where it is
     this.ghostRing = new THREE.Sprite(new THREE.SpriteMaterial({ map: T.ringTex(), color: 0x9ff8ff, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
     this.ghostLabel = T.labelSprite('', { color: '#0b1a2a', bg: '#9ff8ff', font: 40 }, 0.42);
-    this.ghostArc = new THREE.Points(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(60 * 3), 3)), new THREE.PointsMaterial({ color: 0x9ff8ff, size: 0.16, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, map: T.glow(0xffffff) }));
+    this.ghostArc = new THREE.Points(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(60 * 3), 3)), this.softPoints(0x9ff8ff, 6));
     this.ghostArc.frustumCulled = false;
     for (const o of [this.ghostRing, this.ghostLabel, this.ghostArc]) { o.visible = false; this.scene.add(o); }
     // Zzz for sleeping planets
     this.zzz = Array.from({ length: 10 }, () => { const s = T.labelSprite('z', { color: '#cfe0ff', font: 48, weight: 800 }, 0.28); s.visible = false; s.userData = { life: 0, height: 0.28 }; this.scene.add(s); return s; });
     this.nextZ = 0.5;
+  }
+
+  softPoints(color, size) {
+    return new THREE.ShaderMaterial({
+      uniforms: { uColor: { value: new THREE.Color(color) }, uA: { value: 1 }, uSize: { value: size }, uPx: { value: this.renderer.getPixelRatio() } }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      vertexShader: `uniform float uSize, uPx; ${PSIZE} void main(){ vec4 mv = modelViewMatrix * vec4(position,1.); gl_PointSize = uSize * uPx * psz(mv); gl_Position = projectionMatrix * mv; }`,
+      fragmentShader: 'uniform vec3 uColor; uniform float uA; void main(){ float d = length(gl_PointCoord - .5); gl_FragColor = vec4(uColor * smoothstep(.5, 0., d) * uA, 1.); }',
+    });
   }
 
   emit(pos, { n = 10, color = 0xffffff, speed = 0.8, life = 1.2, size = 3, spread = 0.2, up = 0 } = {}) {
@@ -511,8 +609,9 @@ export class Sky {
     if (first || instant || !this.D) this.D = structuredClone(target);
     if (first) this.setFixedStars(c.fixedStars);
     for (const p of PLANETS) {
-      const ch = this.chars[p], retro = c.objects[p].isRetrograde;
-      if (ch.retro !== retro || first) { ch.retro = retro; T.setLabel(ch.lab, `${GLYPH[p]} ${p}${retro ? ' ℞' : ''}`, { color: retro ? '#ffb0d0' : '#fff', font: 40 }); }
+      const ch = this.chars[p], retro = c.objects[p].isRetrograde, lon = c.objects[p].lon, key = `${Math.floor(norm(lon))}${retro}`;
+      ch.retro = retro;
+      if (ch.labKey !== key) { ch.labKey = key; T.setLabel(ch.lab, `${GLYPH[p]} ${p} ${Math.floor(norm(lon) % 30)}°${SIGN_GLYPH[signOf(lon)]}${retro ? ' ℞' : ''}`, { color: retro ? '#ffb0d0' : '#fff', font: 40 }); }
     }
     this.syncAspects(c.aspects);
   }
@@ -521,7 +620,7 @@ export class Sky {
     const key = list.map((a) => `${a.a}${a.b}${a.name}`).join('|');
     if (key === this.aspectKey) return;
     this.aspectKey = key;
-    for (const b of this.aspectBeams) { this.scene.remove(b.m); b.m.material.dispose(); }
+    for (const b of this.aspectBeams) { this.scene.remove(b.m, b.glyph); b.m.material.dispose(); b.glyph.material.dispose(); }
     this.aspectBeams = list.filter((a) => a.name !== 'conjunction').map((a) => {
       const m = new THREE.Mesh(this.aspectGeo, new THREE.ShaderMaterial({
         uniforms: { uTime: this.domeU.uTime, uColor: { value: new THREE.Color(a.color) }, uA: { value: 0.0 }, uLen: { value: 1 } }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
@@ -529,7 +628,9 @@ export class Sky {
         fragmentShader: 'uniform float uTime, uA, uLen; uniform vec3 uColor; varying vec2 vU; void main(){ float dash = step(.45, fract(vU.y * uLen * 1.6 - uTime * 1.2)); gl_FragColor = vec4(uColor * uA * (.35 + .65 * dash), 1.); }',
       }));
       this.scene.add(m);
-      return { ...a, m };
+      const glyph = T.labelSprite({ opposition: '☍', square: '□', trine: '△', sextile: '⚹' }[a.name], { color: `#${new THREE.Color(a.color).getHexString()}`, font: 64, glyphFont: true, weight: 400 }, 0.42);
+      glyph.material.blending = THREE.AdditiveBlending; this.scene.add(glyph);
+      return { ...a, m, glyph };
     });
   }
 
@@ -571,7 +672,9 @@ export class Sky {
     this.controls.update(dt);
     if (this.D) this.place(dt);
     this.animate(dt);
+    this.scene.background = this.camera.isOrthographicCamera ? this.bg2d : this.bgCube;
     this.renderer.render(this.scene, this.camera);
+    this.post.apply(this.t);
   }
 
   place(dt) {
@@ -600,6 +703,7 @@ export class Sky {
       b.m.material.uniforms.uLen.value = len;
       const lit = this.focusNames.includes(b.a) && this.focusNames.includes(b.b) && t0(this) ? 1.6 : 0.55;
       b.m.material.uniforms.uA.value += (lit - b.m.material.uniforms.uA.value) * Math.min(1, dt * 4);
+      b.glyph.position.copy(b.m.position); b.glyph.material.opacity = Math.min(1, b.m.material.uniforms.uA.value * 1.1);
     }
     // the light of the day
     const sun = this.chars.Sun.world;
@@ -613,8 +717,12 @@ export class Sky {
     this.aurora.rotation.y = D.lat >= 0 ? 0 : Math.PI;
     this.hemi.intensity = 0.35 + 0.5 * this.day; this.moonLight.intensity = 0.25 + 0.5 * (1 - this.day);
     this.window.material.color.setHex(this.day < 0.5 ? 0xffd36a : 0x6b8bb0);
-    this.cloudMat.opacity = (0.06 + 0.89 * this.day) * (1 - 0.7 * (this.controls ? this.controls.blend : 0)); this.cloudMat.color.setHex(this.day > 0.5 ? 0xffffff : 0x8a9ad8);
-    this.fireflies.material.opacity = (1 - this.day) * 0.9;
+    this.cloudMat.opacity = (0.06 + 0.89 * this.day) * (1 - 0.92 * (this.controls ? this.controls.blend : 0)); this.cloudMat.color.setHex(this.day > 0.5 ? 0xffffff : 0x8a9ad8);
+    this.fireflies.material.uniforms.uA.value = (1 - this.day) * 0.9;
+    const sd = sun.clone().normalize();
+    this.sunShadow.position.copy(sd.multiplyScalar(18)); this.sunShadow.intensity = smooth(-2, 8, this.sunAlt) * 1.1;
+    this.sunShadow.castShadow = this.sunAlt > -2;
+    for (const l of this.lanterns) l.material.opacity = 0.15 + 0.85 * (1 - this.day);
     // stars near the planets twinkle a bit harder
     for (const o of this.fixedStars.values()) o.spr.scale.setScalar(o.k * (0.8 + 0.25 * Math.sin(this.t * 2 + o.seed)) * (0.5 + 0.5 * (1 - this.day * 0.7)));
   }
@@ -697,6 +805,9 @@ export class Sky {
       pos.needsUpdate = true; m.m.material.uniforms.uA.value = Math.sin(Math.min(1, m.t) * Math.PI);
       if (m.life <= 0) { m.m.visible = false; this.emit(m.b, { n: 12, color: 0xfff2c0, speed: 0.6, size: 3 }); }
     }
+    this.waterU.uTime.value = t;
+    for (const f of this.floaters) { const u = f.userData; u.a += dt * u.s; f.position.set(Math.cos(u.a) * u.r, u.y + Math.sin(t * 0.7 + u.r) * 0.15, Math.sin(u.a) * u.r); f.rotation.y += dt * 0.2; }
+    if (Math.random() < dt * 12) this.emit(this.fallFoot, { n: 1, color: 0xcfefff, speed: 0.35, size: 3.2, spread: 0.3 });
     // clouds and fireflies
     for (const c of this.clouds) { const u = c.userData; u.a += dt * u.v; c.position.set(Math.cos(u.a) * u.r, u.y + Math.sin(t * 0.3 + u.r) * 0.15, Math.sin(u.a) * u.r); c.lookAt(0, c.position.y, 0); }
     const fp = this.fireflies.geometry.attributes.position;
@@ -707,7 +818,7 @@ export class Sky {
     const from = new THREE.Vector3(0, 1.25, 0);
     if (target) {
       const d = target.clone().sub(from), len = d.length();
-      this.beam.visible = true; this.beam.position.copy(target); this.beam.lookAt(from);
+      this.beam.visible = this.controls.blend < 0.4; this.beam.position.copy(target); this.beam.lookAt(from);
       const rr = (this.chars[this.focusNames[0]] ? this.chars[this.focusNames[0]].r : 0.5) * 1.3;
       this.beam.scale.set(rr, rr, len);
       this.beamU.uA.value += (1 - this.beamU.uA.value) * Math.min(1, dt * 3);
@@ -744,14 +855,16 @@ export class Sky {
 }
 function t0(sky) { return sky.t < sky.focusUntil; }
 
-// ---- the camera: round the globe, or standing on the island looking up ------------------
+// ---- the camera: round the globe, isometric, or standing on the island looking up -------
 
+const ISO_EL = Math.atan(1 / Math.SQRT2); // 35.26°: the true isometric angle
 class Controls {
-  constructor(camera, el, sky) {
-    Object.assign(this, { camera, el, sky });
+  constructor(el, sky) {
+    Object.assign(this, { el, sky });
     this.mode = 'globe';
     this.theta = 0.55; this.phi = 0.42; this.dist = 30;          // the globe (theta from the south)
     this.yaw = Math.PI; this.pitch = 0.5; this.fov = 70;           // the stargazer (yaw from the north)
+    this.isoStep = 0; this.isoAz = Math.PI / 4; this.isoDrag = 0; this.zoom_ = 1; // isometric: 45° + 90° steps
     this.vx = 0; this.vy = 0; this.idle = 0; this.blend = 0;
     this.ptrs = new Map();
     el.addEventListener('pointerdown', (e) => { el.setPointerCapture(e.pointerId); this.ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY }); this.idle = 0; });
@@ -764,10 +877,12 @@ class Controls {
         if (this.pinch) this.zoom(this.pinch / d);
         this.pinch = d; return;
       }
+      if (this.mode === 'iso') { this.isoDrag += dx * 0.006; return; }
       this.vx = dx; this.vy = dy; this.drag(dx, dy); this.idle = 0;
     });
     const up = (e) => {
       const p = this.ptrs.get(e.pointerId); this.ptrs.delete(e.pointerId); this.pinch = 0;
+      if (this.mode === 'iso' && Math.abs(this.isoDrag) > 0.001) { this.isoStep += Math.round(this.isoDrag / (Math.PI / 2)); this.isoAz -= this.isoDrag; this.isoDrag = 0; }
       if (p && Math.hypot(e.clientX - p.x0, e.clientY - p.y0) < 6 && this.onPick) this.onPick(this.sky.pick(e.clientX, e.clientY));
     };
     el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
@@ -779,16 +894,33 @@ class Controls {
   }
   drag(dx, dy) {
     if (this.mode === 'globe') { this.theta -= dx * 0.006; this.phi = Math.max(-0.5, Math.min(1.45, this.phi + dy * 0.005)); }
-    else { this.yaw -= dx * 0.004 * (this.fov / 70); this.pitch = Math.max(-0.2, Math.min(1.5, this.pitch + dy * 0.004 * (this.fov / 70))); }
+    else if (this.mode === 'gazer') { this.yaw -= dx * 0.004 * (this.fov / 70); this.pitch = Math.max(-0.2, Math.min(1.5, this.pitch + dy * 0.004 * (this.fov / 70))); }
   }
-  zoom(f) { if (this.mode === 'globe') this.dist = Math.max(13, Math.min(80, this.dist * f)); else this.fov = Math.max(25, Math.min(100, this.fov * f)); }
-  setMode(m) { this.mode = m; }
+  zoom(f) {
+    if (this.mode === 'globe') this.dist = Math.max(13, Math.min(80, this.dist * f));
+    else if (this.mode === 'iso') this.zoom_ = Math.max(0.6, Math.min(4, this.zoom_ / f));
+    else this.fov = Math.max(25, Math.min(100, this.fov * f));
+  }
+  /** turn the isometric view by quarter turns */
+  turn(k) { this.isoStep += k; this.idle = 0; }
+  setMode(m) { this.mode = m; this.vx = this.vy = 0; this.sky.camera = m === 'iso' ? this.sky.ortho : this.sky.persp; }
   update(dt) {
     this.idle += dt;
+    const sky = this.sky;
+    if (this.mode === 'iso') {
+      const want = Math.PI / 4 - this.isoStep * (Math.PI / 2);
+      this.isoAz += (want - this.isoAz) * Math.min(1, dt * 6);
+      const az = this.isoAz - this.isoDrag, c = sky.ortho, D = 60, tgt = new THREE.Vector3(0, 1.2, 0);
+      c.position.set(Math.sin(az) * Math.cos(ISO_EL) * D, Math.sin(ISO_EL) * D + tgt.y, Math.cos(az) * Math.cos(ISO_EL) * D);
+      c.lookAt(tgt);
+      if (Math.abs(c.zoom - this.zoom_) > 1e-4) { c.zoom += (this.zoom_ - c.zoom) * Math.min(1, dt * 8); c.updateProjectionMatrix(); }
+      sky.observer.visible = true;
+      return;
+    }
     if (!this.ptrs.size) { this.drag(this.vx, this.vy); this.vx *= 0.9; this.vy *= 0.9; if (Math.abs(this.vx) < 0.01) this.vx = 0; if (Math.abs(this.vy) < 0.01) this.vy = 0; }
     if (this.mode === 'globe' && this.idle > 8 && !this.ptrs.size) this.theta += dt * 0.05;
     this.blend += ((this.mode === 'gazer' ? 1 : 0) - this.blend) * Math.min(1, dt * 3.5);
-    const c = this.camera;
+    const c = sky.persp;
     const gp = new THREE.Vector3(Math.sin(this.theta) * Math.cos(this.phi) * this.dist, Math.sin(this.phi) * this.dist + 1, Math.cos(this.theta) * Math.cos(this.phi) * this.dist);
     const gt = new THREE.Vector3(0, 0.5, 0);
     const sp = new THREE.Vector3(0, 1.15, 0);
@@ -797,6 +929,6 @@ class Controls {
     c.lookAt(gt.lerp(st, this.blend));
     const fov = 42 + (this.fov - 42) * this.blend;
     if (Math.abs(c.fov - fov) > 0.01) { c.fov = fov; c.updateProjectionMatrix(); }
-    this.sky.observer.visible = this.blend < 0.6;
+    sky.observer.visible = this.blend < 0.6;
   }
 }
