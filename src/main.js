@@ -263,7 +263,9 @@ function loop(now) {
   if (playing) {
     shownMs += dt * speed * 1000;
     chart = chartAt(shownMs, birth.lat, birth.lon); sky.setChart(chart);
+    // the text and the panel four times a second; the flat chart every frame, so the wheel turns smoothly
     if (now - lastDraw > 250) { lastDraw = now; drawMoment(); refreshStats(); }
+    else if (view === 'chart') { stats = allStats(chart, 0, false); drawChart2d(); }
     const ev = celeste.live(prevLive, chart); prevLive = chart;
     if (ev && narrator.wants(ev.prio)) narrator.say(ev);
   } else if (narrator.idleDue() && $('birth').classList.contains('docked')) {
