@@ -61,6 +61,7 @@ export class Sky {
     this.buildSpace();
     this.buildLights();
     this.buildDome();
+    this.buildGazerSky();
     this.buildIsland();
     this.buildStars();
     this.buildZodiac();
@@ -77,7 +78,8 @@ export class Sky {
     const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
     this.renderer.setSize(w, h, false);
     this.persp.aspect = w / h; this.persp.updateProjectionMatrix();
-    const H = 13.5, A = w / h; Object.assign(this.ortho, { left: -H * A, right: H * A, top: H, bottom: -H }); this.ortho.updateProjectionMatrix();
+    // (a tall, narrow screen backs off until the whole globe fits across it)
+    const A = w / h, H = 13.5 * Math.max(1, 1.08 / A); Object.assign(this.ortho, { left: -H * A, right: H * A, top: H, bottom: -H }); this.ortho.updateProjectionMatrix();
     this.post.resize(w, h);
   }
 
@@ -180,10 +182,68 @@ export class Sky {
     // a glowing ring where sky meets ground
     const ring = new THREE.Mesh(new THREE.TorusGeometry(R, 0.06, 8, 160), new THREE.MeshBasicMaterial({ color: 0x9fe8ff, transparent: true, opacity: 0.8 }));
     ring.rotation.x = Math.PI / 2; this.scene.add(ring);
+    this.compass = [];
     for (const [t, az] of [['N', 0], ['E', 90], ['S', 180], ['W', 270]]) {
       const s = T.labelSprite(t, { color: t === 'N' ? '#ff8f8f' : '#e8f4ff', font: 64, weight: 800 }, 0.9);
-      s.position.set(Math.sin(az * DEG) * (R + 0.9), 0.35, -Math.cos(az * DEG) * (R + 0.9)); this.scene.add(s);
+      s.position.set(Math.sin(az * DEG) * (R + 0.9), 0.35, -Math.cos(az * DEG) * (R + 0.9)); this.scene.add(s); this.compass.push(s);
     }
+  }
+
+  /** What the stargazer sees from inside: a real sky (blue by day, a glow towards the Sun at
+   *  dusk, dark with the nebula showing through at night), drifting clouds, and two ranges of
+   *  hills on the horizon. It sits just beyond the glass and fades in with the view. */
+  buildGazerSky() {
+    this.gazeU = { uDay: this.domeU.uDay, uTwi: this.domeU.uTwi, uSun: this.domeU.uSun, uTime: this.domeU.uTime, uA: { value: 0 } };
+    const m = new THREE.ShaderMaterial({
+      uniforms: this.gazeU, side: THREE.BackSide, transparent: true, depthWrite: false,
+      vertexShader: 'varying vec3 vD; void main(){ vD = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
+      fragmentShader: /* glsl */ `uniform float uDay, uTwi, uTime, uA; uniform vec3 uSun; varying vec3 vD; ${NOISE}
+        float fbm(vec3 p){ float s = 0., a = .5; for (int i = 0; i < 4; i++){ s += a * snoise(p); p *= 2.1; a *= .5; } return s; }
+        void main(){
+          vec3 d = normalize(vD), sun = normalize(uSun); float y = d.y, h = max(y, 0.);
+          float az = atan(d.x, -d.z);
+          vec2 sh = normalize(sun.xz + 1e-4), dh = normalize(d.xz + 1e-4); float toward = dot(sh, dh) * .5 + .5;
+          float sd = max(dot(d, sun), 0.);
+          // the sky
+          vec3 zen = mix(vec3(.010,.015,.055), vec3(.10,.32,.88), uDay), hor = mix(vec3(.05,.07,.20), vec3(.60,.80,.98), uDay);
+          vec3 dusk = mix(vec3(.50,.30,.62), vec3(1.,.52,.26), pow(toward, 2.5));
+          hor = mix(hor, dusk, uTwi); zen = mix(zen, vec3(.12,.12,.38), uTwi * .6);
+          vec3 col = mix(hor, zen, pow(h, .45));
+          col += vec3(1.,.85,.6) * (pow(sd, 10.) * .35 * uDay + pow(sd, 3.) * .35 * uTwi);
+          float a = mix(.30 * pow(1. - h, 4.), .97, uDay); a = max(a, uTwi * .8 * (1. - h * .7));
+          // clouds, drifting
+          vec2 cp = d.xz / (h + .12) * .55 + vec2(uTime * .012, uTime * .004);
+          float c = smoothstep(.05, .65, fbm(vec3(cp, uTime * .01))) * smoothstep(.0, .18, h) * (1. - smoothstep(.8, 1., h));
+          vec3 cc = mix(mix(vec3(.22,.24,.40), vec3(1.), uDay), vec3(1.,.66,.48), uTwi * toward);
+          cc *= .82 + .18 * smoothstep(.6, 1., sd);
+          col = mix(col, cc, c * (.25 + .7 * max(uDay, uTwi))); a = max(a, c * (.35 + .6 * max(uDay, uTwi)));
+          gl_FragColor = vec4(col, a * uA);
+        }`,
+    });
+    this.gazerSky = new THREE.Mesh(new THREE.SphereGeometry(R * 1.01, 96, 64), m);
+    this.gazerSky.renderOrder = -10; this.gazerSky.visible = false; this.scene.add(this.gazerSky);
+    // the hills: a far, hazy range and a near, darker one. They write depth, so whatever is
+    // below them (stars, the band, a setting planet) is hidden, as from a real hilltop.
+    const hills = new THREE.ShaderMaterial({
+      uniforms: this.gazeU, transparent: true, depthWrite: true, side: THREE.BackSide,
+      vertexShader: 'varying vec3 vD; void main(){ vD = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
+      fragmentShader: /* glsl */ `uniform float uDay, uTwi, uA; uniform vec3 uSun; varying vec3 vD; ${NOISE}
+        void main(){
+          vec3 d = normalize(vD), sun = normalize(uSun); float y = d.y, az = atan(d.x, -d.z);
+          float toward = dot(normalize(sun.xz + 1e-4), normalize(d.xz + 1e-4)) * .5 + .5;
+          float far = .035 + .06 * (snoise(vec3(cos(az) * 1.7, sin(az) * 1.7, 3.)) * .5 + .5) + .012 * snoise(vec3(cos(az) * 7., sin(az) * 7., 9.));
+          float near = .01 + .04 * (snoise(vec3(cos(az) * 2.6, sin(az) * 2.6, 17.)) * .5 + .5) + .008 * snoise(vec3(cos(az) * 11., sin(az) * 11., 5.));
+          if (y > far) discard;
+          vec3 farC = mix(vec3(.06,.06,.16), vec3(.50,.64,.84), uDay), nearC = mix(vec3(.02,.02,.06), vec3(.18,.40,.30), uDay);
+          farC = mix(farC, mix(vec3(.30,.18,.38), vec3(.55,.30,.30), toward), uTwi * .7); nearC = mix(nearC, vec3(.10,.07,.17), uTwi * .7);
+          float rim = smoothstep(.01, 0., far - y) * (uTwi * toward * .8 + .12 * uDay + .05);
+          vec3 col = farC * (.9 + .1 * smoothstep(far - .06, far, y)) + rim * vec3(1.,.75,.5);
+          if (y < near) col = nearC * (.8 + .2 * smoothstep(near - .1, near, y)) + smoothstep(.006, 0., near - y) * .06 * (1. + uDay);
+          gl_FragColor = vec4(col, uA);
+        }`,
+    });
+    this.hills = new THREE.Mesh(new THREE.SphereGeometry(R * 0.8, 192, 24, 0, Math.PI * 2, Math.PI / 2 - 0.13, Math.PI / 2 + 0.13), hills);
+    this.hills.renderOrder = -9; this.hills.visible = false; this.scene.add(this.hills);
   }
 
   buildIsland() {
@@ -202,7 +262,7 @@ export class Sky {
       const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 0.35, 6), toon(0x6b4423)); trunk.position.y = 0.17;
       const crown = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.8, 8), toon(i % 2 ? 0x2f9e5b : 0x3fbf6a)); crown.position.y = 0.7; outline(crown, 1.08);
       trunk.castShadow = crown.castShadow = true; crown.receiveShadow = true;
-      tr.add(trunk, crown); tr.position.set(Math.cos(a) * d, 0, Math.sin(a) * d); tr.scale.setScalar(0.8 + (i % 3) * 0.2); g.add(tr);
+      tr.add(trunk, crown); tr.position.set(Math.cos(a) * d, 0, Math.sin(a) * d); tr.scale.setScalar(0.8 + (i % 3) * 0.2); g.add(tr); (this.trees ||= []).push(tr);
     }
     // a cottage with a window that lights up at night
     const house = new THREE.Group();
@@ -229,7 +289,7 @@ export class Sky {
     this.ghostMe.visible = false; g.add(this.ghostMe);
     // puffy clouds
     this.clouds = [];
-    const cm = toon(0xffffff, { transparent: true, opacity: 0.95 });
+    const cm = toon(0xffffff, { transparent: true, opacity: 0.95, depthWrite: false });
     for (let i = 0; i < 6; i++) {
       const c = new THREE.Group();
       for (let k = 0; k < 5; k++) { const s = new THREE.Mesh(new THREE.SphereGeometry(0.4 + Math.random() * 0.3, 14, 10), cm); s.position.set((k - 2) * 0.42, Math.random() * 0.25, Math.random() * 0.3); c.add(s); }
@@ -717,14 +777,27 @@ export class Sky {
     this.aurora.rotation.y = D.lat >= 0 ? 0 : Math.PI;
     this.hemi.intensity = 0.35 + 0.5 * this.day; this.moonLight.intensity = 0.25 + 0.5 * (1 - this.day);
     this.window.material.color.setHex(this.day < 0.5 ? 0xffd36a : 0x6b8bb0);
-    this.cloudMat.opacity = (0.06 + 0.89 * this.day) * (1 - 0.92 * (this.controls ? this.controls.blend : 0)); this.cloudMat.color.setHex(this.day > 0.5 ? 0xffffff : 0x8a9ad8);
+    // the stargazer's own sky, hills and clouds take over from the globe's as the view changes
+    const gz = this.controls ? this.controls.blend : 0;
+    this.gazeU.uA.value = gz; this.gazerSky.visible = this.hills.visible = gz > 0.02;
+    for (const c of this.clouds) c.visible = gz < 0.5;
+    for (const tr of this.trees) tr.visible = gz < 0.6;   // (they would fill the stargazer's view, like the astrologer)
+    for (const ax of [this.axisAsc, this.axisMC]) { ax.material.opacity = 0.55 * (1 - gz); ax.visible = gz < 0.95; }
+    // compass letters and the angles stay readable over the hills
+    for (const sp of [...this.compass, ...Object.values(this.angles).map((a) => a.s)]) sp.material.depthTest = gz < 0.5;
+    // added light washes out over a daylit sky: the stargazer's bands are painted on instead
+    const bl = gz > 0.5 ? THREE.NormalBlending : THREE.AdditiveBlending;
+    if (this.zodiacBand.material.blending !== bl) { this.zodiacBand.material.blending = bl; this.zodiacBand.material.needsUpdate = true; }
+    this.zodiacBand.material.opacity = 0.42 + 0.18 * gz * this.day;
+    this.cloudMat.opacity = (0.06 + 0.89 * this.day) * (1 - gz); this.cloudMat.color.setHex(this.day > 0.5 ? 0xffffff : 0x8a9ad8);
     this.fireflies.material.uniforms.uA.value = (1 - this.day) * 0.9;
     const sd = sun.clone().normalize();
     this.sunShadow.position.copy(sd.multiplyScalar(18)); this.sunShadow.intensity = smooth(-2, 8, this.sunAlt) * 1.1;
     this.sunShadow.castShadow = this.sunAlt > -2;
     for (const l of this.lanterns) l.material.opacity = 0.15 + 0.85 * (1 - this.day);
     // stars near the planets twinkle a bit harder
-    for (const o of this.fixedStars.values()) o.spr.scale.setScalar(o.k * (0.8 + 0.25 * Math.sin(this.t * 2 + o.seed)) * (0.5 + 0.5 * (1 - this.day * 0.7)));
+    const daylit = 1 - 0.75 * this.day * gz;   // (the stargazer's daytime sky hides them, mostly)
+    for (const o of this.fixedStars.values()) { o.spr.scale.setScalar(o.k * (0.8 + 0.25 * Math.sin(this.t * 2 + o.seed)) * (0.5 + 0.5 * (1 - this.day * 0.7)) * daylit); o.lab.material.opacity = (o.mag < 1.3 ? 0.75 : 0) * daylit; }
   }
 
   animate(dt) {
@@ -746,7 +819,8 @@ export class Sky {
       ch.bounce += ((focused ? 1 : 0) - ch.bounce) * Math.min(1, dt * 5);
       const bob = Math.sin(t * (asleep ? 1 : 2.2) + p.length) * (asleep ? 0.03 : 0.08) + ch.bounce * Math.abs(Math.sin(t * 7)) * 0.25;
       ch.g.position.y += bob;
-      ch.g.scale.setScalar((1 + ch.bounce * 0.3) * (asleep ? 0.92 : 1));
+      // (from the middle of the globe they are much closer: smaller, for the stargazer)
+      ch.g.scale.setScalar((1 + ch.bounce * 0.3) * (asleep ? 0.92 : 1) * (1 - 0.42 * this.controls.blend));
       if (ch.retro) ch.bb.rotateZ(Math.sin(t * 3) * 0.18);
       ch.halo.material.opacity = (p === 'Sun' ? 1 : 0.45) * (asleep ? 0.45 : 1) * (1 + 0.15 * Math.sin(t * 3 + p.length));
       ch.lab.material.opacity = asleep ? 0.55 : 1;
@@ -858,6 +932,7 @@ function t0(sky) { return sky.t < sky.focusUntil; }
 // ---- the camera: round the globe, isometric, or standing on the island looking up -------
 
 const ISO_EL = Math.atan(1 / Math.SQRT2); // 35.26°: the true isometric angle
+const EYE = 1.6;                           // the stargazer's eye, just over the treetops
 class Controls {
   constructor(el, sky) {
     Object.assign(this, { el, sky });
@@ -903,7 +978,21 @@ class Controls {
   }
   /** turn the isometric view by quarter turns */
   turn(k) { this.isoStep += k; this.idle = 0; }
-  setMode(m) { this.mode = m; this.vx = this.vy = 0; this.sky.camera = m === 'iso' ? this.sky.ortho : this.sky.persp; }
+  setMode(m) {
+    if (m === 'gazer' && this.mode !== 'gazer') this.aim();
+    this.mode = m; this.vx = this.vy = 0; this.sky.camera = m === 'iso' ? this.sky.ortho : this.sky.persp;
+  }
+  /** the stargazer starts facing the Midheaven, with the zodiac arching across the view */
+  aim() {
+    const mc = this.sky.angles && this.sky.angles.MC.world;
+    if (!mc || mc.lengthSq() < 1) return;
+    this.yaw = Math.atan2(mc.x, -mc.z);
+    const alt = Math.atan2(mc.y - EYE, Math.hypot(mc.x, mc.z));
+    // fit both the hills (about 8° down) and the MC in view
+    const lo = -8 * DEG, hi = alt + 6 * DEG;
+    this.pitch = Math.max(0.22, Math.min(0.8, (lo + hi) / 2));
+    this.fov = Math.max(72, Math.min(96, (hi - lo) / DEG + 10));
+  }
   update(dt) {
     this.idle += dt;
     const sky = this.sky;
@@ -921,9 +1010,10 @@ class Controls {
     if (this.mode === 'globe' && this.idle > 8 && !this.ptrs.size) this.theta += dt * 0.05;
     this.blend += ((this.mode === 'gazer' ? 1 : 0) - this.blend) * Math.min(1, dt * 3.5);
     const c = sky.persp;
-    const gp = new THREE.Vector3(Math.sin(this.theta) * Math.cos(this.phi) * this.dist, Math.sin(this.phi) * this.dist + 1, Math.cos(this.theta) * Math.cos(this.phi) * this.dist);
+    const dist = this.dist * Math.max(1, 1.08 / c.aspect);
+    const gp = new THREE.Vector3(Math.sin(this.theta) * Math.cos(this.phi) * dist, Math.sin(this.phi) * dist + 1, Math.cos(this.theta) * Math.cos(this.phi) * dist);
     const gt = new THREE.Vector3(0, 0.5, 0);
-    const sp = new THREE.Vector3(0, 1.15, 0);
+    const sp = new THREE.Vector3(0, EYE, 0);
     const st = sp.clone().add(new THREE.Vector3(Math.sin(this.yaw) * Math.cos(this.pitch), Math.sin(this.pitch), -Math.cos(this.yaw) * Math.cos(this.pitch)));
     c.position.lerpVectors(gp, sp, this.blend);
     c.lookAt(gt.lerp(st, this.blend));
