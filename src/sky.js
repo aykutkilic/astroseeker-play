@@ -726,8 +726,10 @@ export class Sky {
 
   // ---- in a headset (xr.js) ---------------------------------------------------------
 
-  /** lighter while in the headset (it draws twice, 72–120 times a second): no shadows, no glow */
-  setXR(on) {
+  /** lighter while in the headset (it draws twice, 72–120 times a second): no shadows, no glow;
+   *  ar: in your own room, with no space round the globe */
+  setXR(on, ar = false) {
+    this.arOn = on && ar;
     if (on === !!this.xrOn) return;
     this.xrOn = on;
     if (on) { this.shadowsWere = this.renderer.shadowMap.enabled; this.setShadows(false); } else this.setShadows(this.shadowsWere);
@@ -761,7 +763,7 @@ export class Sky {
     const cam = xr ? this.xrCam : this.camera;
     if (xr) this.renderer.xr.updateCamera(cam); // (this frame's head, for the faces turned to it)
     this.animate(dt, cam);
-    this.scene.background = cam.isOrthographicCamera ? this.bg2d : this.bgCube;
+    this.scene.background = this.arOn ? null : cam.isOrthographicCamera ? this.bg2d : this.bgCube;
     this.renderer.render(this.scene, cam);
     if (!xr) this.post.apply(this.t); // (the glow copies the screen: not in a headset)
   }

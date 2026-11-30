@@ -8,10 +8,18 @@
 // - outside: the snow globe in front of you, about a metre across – the rig is scaled
 //   up, so the world looks small – and a turn walks you round it.
 // The rig only ever moves in steps (a turn, a swap), never smoothly.
+//
+// Or in your own room (immersive-ar, passthrough): the snow globe stands on a table or
+// the floor. A ring shows where the pointer meets a surface, and the globe follows it
+// until the trigger puts it down; B / Y picks it up again. The world isn't moved for
+// this: the rig is, as outside – scaled up, so the globe looks small, and placed so
+// the globe's foot is on the surface.
 import * as THREE from '../vendor/three.module.min.js';
+import { R } from './sky.js';
 
 const FWD = new THREE.Vector3(0, 0, -1), UP = new THREE.Vector3(0, 1, 0);
 const GLOBE = { scale: 20, ahead: 1.25, high: 0.9 }; // outside: the R = 10 globe at 1/20, its island top 1.25 m ahead, 0.9 m up
+const AR = { scale: 30, min: 12, max: 80 };          // in the room: about 66 cm across, from 25 cm to 1.7 m
 const yawOf = (x, z) => Math.atan2(-x, -z);           // three's: 0 looks down -z
 
 export class VR {
@@ -30,6 +38,11 @@ export class VR {
     this.hands = [0, 1].map((i) => this.makeHand(i));
     this.board = new Board();
     this.rig.add(this.board.mesh);
+    // where a pointer meets a surface, in the room (AR)
+    this.reticle = new THREE.Mesh(new THREE.RingGeometry(0.07, 0.09, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x9ff8ff, transparent: true, opacity: 0.85, depthTest: false }));
+    this.reticle.renderOrder = 99; this.reticle.visible = false;
+    this.rig.add(this.reticle);
+    this.kind = null; this.onTap = null;
     this.session = null; this.starting = false;
     this.fresh = 0; // frames until the head's pose is known (then the rig is placed)
     this.onStart = null; this.onEnd = null;
@@ -39,31 +52,38 @@ export class VR {
   }
 
   get on() { return this.r.xr.isPresenting; }
-  get scale() { return this.mode === 'globe' ? GLOBE.scale : 1; }
+  get scale() { return this.mode === 'ar' ? this.ar.scale : this.mode === 'globe' ? GLOBE.scale : 1; }
 
-  async supported() {
+  // kind: 'vr' or 'ar'
+  async supported(kind = 'vr') {
     if (!navigator.xr || !navigator.xr.isSessionSupported) return false;
-    try { return await navigator.xr.isSessionSupported('immersive-vr'); } catch { return false; }
+    try { return await navigator.xr.isSessionSupported(kind === 'ar' ? 'immersive-ar' : 'immersive-vr'); } catch { return false; }
   }
 
-  async start() {
+  async start(kind = 'vr') {
     if (this.session || this.starting) return;
     this.starting = true;
+    const ar = kind === 'ar';
     try {
-      const s = await navigator.xr.requestSession('immersive-vr', { requiredFeatures: ['local-floor'] });
+      const s = await navigator.xr.requestSession(ar ? 'immersive-ar' : 'immersive-vr', ar ? { requiredFeatures: ['hit-test'] } : { requiredFeatures: ['local-floor'] });
+      // (in the room, where the floor is doesn't matter: the surfaces are found)
+      this.r.xr.setReferenceSpaceType(ar ? 'local' : 'local-floor');
       if (this.r.xr.setFoveation) this.r.xr.setFoveation(1);
       await this.r.xr.setSession(s);
-      this.session = s;
+      this.session = s; this.kind = kind;
       this.fresh = 3;
-      this.mode = 'inside';
+      this.mode = ar ? 'ar' : 'inside';
+      if (ar) await this.startAR(s);
       if (this.onStart) this.onStart();
     } finally { this.starting = false; }
   }
   stop() { if (this.session) this.session.end(); }
   ended() {
     if (!this.session) return;
-    this.session = null;
-    this.board.mesh.visible = false;
+    this.session = null; this.kind = null;
+    this.board.mesh.visible = false; this.board.mesh.scale.setScalar(1);
+    this.reticle.visible = false;
+    if (this.ar) { for (const src of this.ar.sources.values()) src.cancel(); this.ar = null; }
     this.rig.position.set(0, 0, 0); this.rig.rotation.set(0, 0, 0); this.rig.scale.setScalar(1);
     if (this.onEnd) this.onEnd();
   }
@@ -169,6 +189,102 @@ export class VR {
   }
 }
 const tmpQ = new THREE.Quaternion();
+
+// ---- in your room (immersive-ar) ---------------------------------------------------
+
+Object.assign(VR.prototype, {
+  // hit-test sources: one along each controller, one through the middle of a phone's screen
+  async startAR(s) {
+    const ar = (this.ar = { sources: new Map(), hits: new Map(), placing: true, at: null, rot: 0, scale: AR.scale });
+    const want = (src) => {
+      if (src.targetRayMode !== 'tracked-pointer' || ar.sources.has(src)) return;
+      ar.sources.set(src, null);
+      s.requestHitTestSource({ space: src.targetRaySpace }).then((h) => { if (this.ar === ar) ar.sources.set(src, h); else h.cancel(); }, () => ar.sources.delete(src));
+    };
+    for (const src of s.inputSources) want(src);
+    s.addEventListener('inputsourceschange', (e) => {
+      for (const src of e.added) want(src);
+      for (const src of e.removed) { const h = ar.sources.get(src); if (h) h.cancel(); ar.sources.delete(src); ar.hits.delete(src); }
+    });
+    try {
+      const viewer = await s.requestReferenceSpace('viewer');
+      ar.sources.set('viewer', await s.requestHitTestSource({ space: viewer }));
+    } catch { /* controllers only */ }
+    // (a tap on a phone's screen, or a pinch: no buttons to read, only the select)
+    s.addEventListener('select', (e) => { if (!e.inputSource.gamepad && this.onTap) this.onTap(e); });
+  },
+
+  // every frame: the surfaces the pointers meet (flat ones, facing up), the globe
+  // following them while it is being put down, and the board turned to you
+  arFrame() {
+    const ar = this.ar, f = this.r.xr.getFrame(), ref = this.r.xr.getReferenceSpace();
+    if (!ar || !f || !ref) return;
+    ar.hits.clear();
+    for (const [k, src] of ar.sources) {
+      if (!src) continue;
+      const res = f.getHitTestResults(src), pose = res.length && res[0].getPose(ref);
+      if (!pose) continue;
+      const o = pose.transform.orientation, q = tmpQ.set(o.x, o.y, o.z, o.w);
+      if (UP.clone().applyQuaternion(q).y < 0.8) continue; // (a wall)
+      const p = pose.transform.position;
+      ar.hits.set(k, new THREE.Vector3(p.x, p.y, p.z));
+    }
+    if (ar.placing) {
+      const live = this.hands.find((h) => h.live && ar.hits.has(h.src));
+      const p = live ? ar.hits.get(live.src) : ar.hits.get('viewer');
+      this.reticle.visible = !!p;
+      if (p) { this.reticle.position.copy(p); this.arPut(p, true); }
+      else if (!ar.at) { // (no surface yet: hovering in front of you, low)
+        const h = this.cam.position, yaw = this.headYaw();
+        this.arPut(new THREE.Vector3(h.x - Math.sin(yaw) * 0.9, h.y - 0.7, h.z - Math.cos(yaw) * 0.9), true);
+      }
+    }
+    // the board over the globe, turned to you
+    if (ar.at) {
+      const m = this.board.mesh, h = this.cam.position, top = (2 * R) / ar.scale;
+      m.scale.setScalar(0.6);
+      m.position.set(ar.at.x, ar.at.y + top + 0.22, ar.at.z);
+      m.rotation.set(0, Math.atan2(h.x - ar.at.x, h.z - ar.at.z), 0);
+      m.visible = true;
+    }
+  },
+  // the globe's foot at p (in the room), at scale s; face: turned so that you see it
+  // from the side the screen's camera looked from
+  arPut(p, face = false, s = this.ar.scale) {
+    const ar = this.ar, h = this.cam.position;
+    ar.at = p.clone(); ar.scale = s;
+    if (face) ar.rot = this.sky.controls.theta - Math.atan2(h.x - p.x, h.z - p.z);
+    const centre = new THREE.Vector3(p.x, p.y + R / s, p.z);
+    this.rig.scale.setScalar(s);
+    this.rig.rotation.set(0, ar.rot, 0);
+    this.rig.position.copy(centre).applyAxisAngle(UP, ar.rot).multiplyScalar(-s);
+    this.rig.updateMatrixWorld(true);
+  },
+  // put it down where hand h (or the middle of the screen) meets a surface
+  putDown(h) {
+    const ar = this.ar, p = (h && ar.hits.get(h.src)) || ar.hits.get('viewer');
+    if (p) this.arPut(p, true);
+    if (!ar.at) return false;
+    ar.placing = false; this.reticle.visible = false;
+    return true;
+  },
+  pickUp() { if (this.ar) this.ar.placing = true; },
+  // bigger (k > 0) or smaller, standing where it stands
+  grow(k) {
+    const ar = this.ar;
+    if (!ar || !ar.at) return;
+    this.arPut(ar.at, false, Math.max(AR.min, Math.min(AR.max, ar.scale / Math.pow(1.2, k))));
+  },
+  // a select's ray (a tap on a phone), in the scene
+  rayOf(e, origin, dir) {
+    const ref = this.r.xr.getReferenceSpace(), pose = ref && e.frame.getPose(e.inputSource.targetRaySpace, ref);
+    if (!pose) return false;
+    const t = pose.transform, M = this.rig.matrixWorld;
+    origin.set(t.position.x, t.position.y, t.position.z).applyMatrix4(M);
+    dir.copy(FWD).applyQuaternion(tmpQ.set(t.orientation.x, t.orientation.y, t.orientation.z, t.orientation.w)).transformDirection(M);
+    return true;
+  },
+});
 
 // What the screen tells, written on a board: lines of { text, color, size, bold }
 class Board {

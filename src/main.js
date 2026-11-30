@@ -259,24 +259,36 @@ if (saved) {
 }
 
 // ---- in a headset (xr.js) -----------------------------------------------------------
-// Inside the sky, standing where the astrologer stands, or outside it with the snow globe
-// in front of you. The trigger asks Celeste about what it points at; A / X plays or
+// VR: inside the sky, standing where the astrologer stands, or outside it with the snow
+// globe in front of you. The trigger asks Celeste about what it points at; A / X plays or
 // pauses; B / Y goes inside or outside; the stick turns (left, right) and moves the time
 // an hour (up, down: a day with the grip held); a stick click goes back to the birth.
+// AR: the globe on a table in your room. The trigger puts it down (and then asks
+// Celeste); B / Y picks it up again; the stick left / right makes it smaller / bigger.
+// On a phone: a tap puts it down, a tap on something asks Celeste, a tap elsewhere moves it.
 
 const vr = new VR(sky);
 let viewBeforeVR = null, vrBoardAt = 0;
-vr.supported().then((ok) => { $('vrBtn').hidden = !ok; });
-$('vrBtn').onclick = () => {
+vr.supported('vr').then((ok) => { $('vrBtn').hidden = !ok; });
+vr.supported('ar').then((ok) => { $('arBtn').hidden = !ok; });
+for (const [id, kind] of [['vrBtn', 'vr'], ['arBtn', 'ar']]) $(id).onclick = () => {
   sound.init();
-  vr.start().catch((e) => toast(`The headset could not start: ${(e && e.message) || e}`));
+  vr.start(kind).catch((e) => toast(`The headset could not start: ${(e && e.message) || e}`));
 };
 vr.onStart = () => {
   viewBeforeVR = view;
   if (view === 'chart' || view === 'iso') setView('gazer'); // (the sky has to be drawn, in perspective)
-  sky.setXR(true);
-  sky.controls.vr = 'inside';
+  const ar = vr.kind === 'ar';
+  sky.setXR(true, ar);
+  sky.controls.vr = ar ? 'globe' : 'inside';
   $('settings').hidden = true;
+};
+vr.onTap = (e) => {
+  const o = new sky.camera.position.constructor(), d = o.clone();
+  if (vr.ar.placing) { if (vr.putDown(null)) vrPoints(); return; }
+  const at = vr.rayOf(e, o, d) && sky.pickRay(o, d, vr.cam);
+  if (at) sky.controls.onPick(at.name); else if (vr.ar.hits.has('viewer')) vr.putDown(null);
+  vrBoardAt = 0;
 };
 vr.onEnd = () => {
   sky.controls.vr = null;
@@ -289,11 +301,12 @@ vr.onEnd = () => {
 function vrPlace(mode, yaw) {
   vr.place(mode, yaw);
   sky.controls.vr = mode;
-  // (the stars are drawn in pixels: as big in the headset as on a screen about 900 pixels high,
-  // and smaller again outside, where the world is shrunk)
-  sky.setPointScale(Math.max(1, (vr.eyePixels() || 1800) / 900) / vr.scale);
+  vrPoints();
   vrBoardAt = 0;
 }
+// (the stars are drawn in pixels: as big in the headset as on a screen about 900 pixels high,
+// and smaller again outside, where the world is shrunk)
+function vrPoints() { sky.setPointScale(Math.max(1, (vr.eyePixels() || 1800) / 900) / vr.scale); }
 // which way to face: inside, the Midheaven; outside, from where the screen's camera was
 function vrYaw(mode) {
   if (mode === 'globe') return sky.controls.theta;
@@ -305,22 +318,32 @@ function vrBoard() {
   if (!$('chip').hidden) lines.unshift({ text: $('chipText').textContent, size: 34, bold: true, color: '#ffd36a' });
   if ($('caption').classList.contains('show')) lines.push({ text: `Celeste: ${$('captionText').textContent}`, size: 34 });
   else lines.push({ text: playing ? `▶ ${$('speed').selectedOptions[0].textContent}` : 'Point at a planet, a sign, a house or an angle and pull the trigger to ask Celeste about it.', size: 30 });
-  lines.push({ text: `A / X ${playing ? 'pause' : 'play'} · B / Y ${vr.mode === 'inside' ? 'outside the globe' : 'inside the sky'} · stick ↔ turn, ↕ an hour (grip: a day) · stick click: birth`, size: 24, color: '#9ff8ff' });
+  if (vr.mode === 'ar') {
+    if (vr.ar.placing) return [{ text: 'Point at a table or the floor, and pull the trigger (or tap) to put the globe there.', size: 38, bold: true }];
+    lines.push({ text: `A / X ${playing ? 'pause' : 'play'} · B / Y pick it up · stick ↔ smaller / bigger, ↕ an hour (grip: a day) · stick click: birth`, size: 24, color: '#9ff8ff' });
+  } else lines.push({ text: `A / X ${playing ? 'pause' : 'play'} · B / Y ${vr.mode === 'inside' ? 'outside the globe' : 'inside the sky'} · stick ↔ turn, ↕ an hour (grip: a day) · stick click: birth`, size: 24, color: '#9ff8ff' });
   return lines;
 }
 function vrFrame(now) {
   vr.poll();
-  if (vr.fresh > 0 && --vr.fresh === 0) vrPlace('inside', vrYaw('inside')); // (the head's pose is known now)
+  const ar = vr.mode === 'ar';
+  if (vr.fresh > 0 && --vr.fresh === 0) { if (ar) vrPoints(); else vrPlace('inside', vrYaw('inside')); } // (the head's pose is known now)
+  if (ar) vr.arFrame();
   let hover = null;
   for (const h of vr.hands) {
     if (!h.live) continue;
-    const at = vr.aim(h);
+    const placing = ar && vr.ar.placing, at = placing ? null : vr.aim(h);
+    if (placing) h.line.scale.z = 3;
     if (at) hover = at.name;
-    if (h.down.trigger && at) { sky.controls.onPick(at.name); vr.pulse(h); vrBoardAt = 0; }
+    if (h.down.trigger && placing) { if (vr.putDown(h)) { vrPoints(); vr.pulse(h, 0.5, 40); vrBoardAt = 0; } }
+    else if (h.down.trigger && at) { sky.controls.onPick(at.name); vr.pulse(h); vrBoardAt = 0; }
     if (h.down.a) { $('play').click(); vr.pulse(h, 0.2, 15); vrBoardAt = 0; }
-    if (h.down.b) { const m = vr.mode === 'inside' ? 'globe' : 'inside'; vrPlace(m, vrYaw(m)); vr.pulse(h, 0.3, 20); }
+    if (h.down.b) {
+      if (ar) vr.pickUp(); else { const m = vr.mode === 'inside' ? 'globe' : 'inside'; vrPlace(m, vrYaw(m)); }
+      vr.pulse(h, 0.3, 20); vrBoardAt = 0;
+    }
     if (h.down.stick && !$('back').hidden) { $('back').click(); vrBoardAt = 0; }
-    if (h.flick[0]) vr.turn(-h.flick[0] * (Math.PI / 6));
+    if (h.flick[0]) { if (ar) { vr.grow(h.flick[0]); vrPoints(); } else vr.turn(-h.flick[0] * (Math.PI / 6)); }
     if (h.flick[1]) { moveTo(shownMs - h.flick[1] * (h.held.squeeze ? 1440 : 60) * 60000); vrBoardAt = 0; }
   }
   sky.hover = hover;
