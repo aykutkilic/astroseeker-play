@@ -733,6 +733,10 @@ export class Sky {
     if (on === !!this.xrOn) return;
     this.xrOn = on;
     if (on) { this.shadowsWere = this.renderer.shadowMap.enabled; this.setShadows(false); } else this.setShadows(this.shadowsWere);
+    // three culls both eyes with one camera whose near plane grows with the distance between
+    // the eyes in the world – which a scaled rig (outside, AR) makes metres: nothing is culled
+    if (on) { this.culled = []; this.scene.traverse((o) => { if (o.frustumCulled) { this.culled.push(o); o.frustumCulled = false; } }); }
+    else { for (const o of this.culled || []) o.frustumCulled = true; this.culled = null; }
   }
   setShadows(on) {
     if (this.renderer.shadowMap.enabled === on) return;

@@ -368,7 +368,10 @@ function loop() {
     const it = celeste.idle(chart, atBirth ? wi : null, stats);
     if (it) narrator.say(it); else narrator.quiet = performance.now();
   }
-  if (vr.on) vrFrame(now);
+  if (vr.on) {
+    // (one throw here and the headset freezes: it goes on the board instead)
+    try { vrFrame(now); } catch (e) { console.error(e); vr.board.show([{ text: `Something went wrong: ${(e && e.message) || e}`, color: '#ff8a8a' }]); }
+  }
   if (view !== 'chart' || vr.on) sky.frame(); orb.frame();
 }
 // (three's loop, not the window's: in a headset only the session's frames reach the screen)

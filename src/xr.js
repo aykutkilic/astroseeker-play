@@ -80,10 +80,10 @@ export class VR {
   stop() { if (this.session) this.session.end(); }
   ended() {
     if (!this.session) return;
-    this.session = null; this.kind = null;
+    // (the hit-test sources go with the session)
+    this.session = null; this.kind = null; this.ar = null; this.mode = 'inside';
     this.board.mesh.visible = false; this.board.mesh.scale.setScalar(1);
     this.reticle.visible = false;
-    if (this.ar) { for (const src of this.ar.sources.values()) src.cancel(); this.ar = null; }
     this.rig.position.set(0, 0, 0); this.rig.rotation.set(0, 0, 0); this.rig.scale.setScalar(1);
     if (this.onEnd) this.onEnd();
   }
