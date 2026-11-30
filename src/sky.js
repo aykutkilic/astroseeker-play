@@ -75,6 +75,7 @@ export class Sky {
   }
 
   resize() {
+    if (this.renderer.xr.isPresenting) return; // (three won't resize while the headset has it)
     const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
     this.renderer.setSize(w, h, false);
     this.persp.aspect = w / h; this.persp.updateProjectionMatrix();
@@ -711,8 +712,34 @@ export class Sky {
   pick(x, y) {
     const rc = new THREE.Raycaster(), b = this.canvas.getBoundingClientRect();
     rc.setFromCamera(new THREE.Vector2(((x - b.left) / b.width) * 2 - 1, 1 - ((y - b.top) / b.height) * 2), this.camera);
-    const hits = rc.intersectObjects(this.pickables, false).filter((h) => h.object.visible && h.object.parent.visible);
-    return hits.length ? hits[0].object.userData.pick : null;
+    const hit = this.firstHit(rc);
+    return hit ? hit.object.userData.pick : null;
+  }
+  /** what a ray in the scene meets (a controller's, in a headset): { name, distance } or null */
+  pickRay(origin, dir, camera) {
+    const rc = (this.rayRc ||= new THREE.Raycaster());
+    rc.set(origin, dir); rc.camera = camera; // (the sprites need it)
+    const hit = this.firstHit(rc);
+    return hit ? { name: hit.object.userData.pick, distance: hit.distance } : null;
+  }
+  firstHit(rc) { return rc.intersectObjects(this.pickables, false).find((h) => h.object.visible && h.object.parent.visible) || null; }
+
+  // ---- in a headset (xr.js) ---------------------------------------------------------
+
+  /** lighter while in the headset (it draws twice, 72–120 times a second): no shadows, no glow */
+  setXR(on) {
+    if (on === !!this.xrOn) return;
+    this.xrOn = on;
+    if (on) { this.shadowsWere = this.renderer.shadowMap.enabled; this.setShadows(false); } else this.setShadows(this.shadowsWere);
+  }
+  setShadows(on) {
+    if (this.renderer.shadowMap.enabled === on) return;
+    this.renderer.shadowMap.enabled = on;
+    this.scene.traverse((o) => { if (o.material) for (const m of [].concat(o.material)) m.needsUpdate = true; }); // (recompile)
+  }
+  /** the stars' and sparks' sizes, which are in pixels: the screen's pixel ratio, or the headset's */
+  setPointScale(k) {
+    this.scene.traverse((o) => { const u = o.material && o.material.uniforms; if (u && u.uPx) u.uPx.value = k; });
   }
 
   // ---- every frame ---------------------------------------------------------------------
@@ -728,13 +755,15 @@ export class Sky {
 
   frame() {
     const dt = Math.min(0.05, this.clock.getDelta()); this.t += dt;
-    const t = this.t;
+    const xr = this.renderer.xr.isPresenting && this.xrCam;
     this.controls.update(dt);
     if (this.D) this.place(dt);
-    this.animate(dt);
-    this.scene.background = this.camera.isOrthographicCamera ? this.bg2d : this.bgCube;
-    this.renderer.render(this.scene, this.camera);
-    this.post.apply(this.t);
+    const cam = xr ? this.xrCam : this.camera;
+    if (xr) this.renderer.xr.updateCamera(cam); // (this frame's head, for the faces turned to it)
+    this.animate(dt, cam);
+    this.scene.background = cam.isOrthographicCamera ? this.bg2d : this.bgCube;
+    this.renderer.render(this.scene, cam);
+    if (!xr) this.post.apply(this.t); // (the glow copies the screen: not in a headset)
   }
 
   place(dt) {
@@ -800,15 +829,15 @@ export class Sky {
     for (const o of this.fixedStars.values()) { o.spr.scale.setScalar(o.k * (0.8 + 0.25 * Math.sin(this.t * 2 + o.seed)) * (0.5 + 0.5 * (1 - this.day * 0.7)) * daylit); o.lab.material.opacity = (o.mag < 1.3 ? 0.75 : 0) * daylit; }
   }
 
-  animate(dt) {
-    const t = this.t, cam = this.camera;
+  animate(dt, cam = this.camera) {
+    const t = this.t, camQ = cam.getWorldQuaternion(this.camQ ||= new THREE.Quaternion());
     this.domeU.uTime.value = t; this.starU.uTime.value = t; this.auroraU.uTime.value = t; this.beamU.uTime.value = t;
     const focusing = t < this.focusUntil;
     if (!focusing) this.focusNames = [];
     // the characters
     for (const p of PLANETS) {
       const ch = this.chars[p];
-      ch.bb.quaternion.copy(cam.quaternion);
+      ch.bb.quaternion.copy(camQ);
       ch.body.rotation.y += dt * (p === 'Jupiter' ? 0.6 : 0.25) * (ch.retro ? -1 : 1);
       const asleep = ch.alt < -2, focused = this.focusNames.includes(p) || this.hover === p;
       // a blink now and then
@@ -996,6 +1025,8 @@ class Controls {
   update(dt) {
     this.idle += dt;
     const sky = this.sky;
+    // in a headset the head is the camera: inside the sky is the stargazer's, outside the globe's
+    if (this.vr) { this.blend = this.vr === 'inside' ? 1 : 0; sky.observer.visible = this.vr !== 'inside'; return; }
     if (this.mode === 'iso') {
       const want = Math.PI / 4 - this.isoStep * (Math.PI / 2);
       this.isoAz += (want - this.isoAz) * Math.min(1, dt * 6);

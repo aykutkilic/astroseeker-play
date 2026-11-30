@@ -10,6 +10,7 @@ import { textGlyph } from './textures.js';
 import { ChartPanel } from './panel.js';
 import { Chart2D } from './chart2d.js';
 import { allStats } from './stats.js';
+import { VR } from './xr.js';
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -180,8 +181,8 @@ setView(['globe', 'iso', 'gazer', 'chart'].includes(store.get('view')) ? store.g
 function setQuality(q) {
   store.set('quality', q); $('quality').value = q;
   sky.post.enabled = q === 'high';
-  sky.renderer.shadowMap.enabled = q !== 'low';
-  sky.scene.traverse((o) => { if (o.material) for (const m of [].concat(o.material)) m.needsUpdate = true; }); // (shadows on or off: recompile)
+  if (sky.xrOn) { sky.shadowsWere = q !== 'low'; return; } // (the rest once out of the headset)
+  sky.setShadows(q !== 'low');
   sky.renderer.setPixelRatio(Math.min(q === 'low' ? 1 : 2, devicePixelRatio || 1)); sky.resize();
 }
 $('quality').onchange = () => setQuality($('quality').value);
@@ -257,8 +258,78 @@ if (saved) {
   setTimeout(() => { narrator.say(celeste.intro(chart, birth.name), true); computeWhatIfs(); }, 1200);
 }
 
+// ---- in a headset (xr.js) -----------------------------------------------------------
+// Inside the sky, standing where the astrologer stands, or outside it with the snow globe
+// in front of you. The trigger asks Celeste about what it points at; A / X plays or
+// pauses; B / Y goes inside or outside; the stick turns (left, right) and moves the time
+// an hour (up, down: a day with the grip held); a stick click goes back to the birth.
+
+const vr = new VR(sky);
+let viewBeforeVR = null, vrBoardAt = 0;
+vr.supported().then((ok) => { $('vrBtn').hidden = !ok; });
+$('vrBtn').onclick = () => {
+  sound.init();
+  vr.start().catch((e) => toast(`The headset could not start: ${(e && e.message) || e}`));
+};
+vr.onStart = () => {
+  viewBeforeVR = view;
+  if (view === 'chart' || view === 'iso') setView('gazer'); // (the sky has to be drawn, in perspective)
+  sky.setXR(true);
+  sky.controls.vr = 'inside';
+  $('settings').hidden = true;
+};
+vr.onEnd = () => {
+  sky.controls.vr = null;
+  sky.setXR(false);
+  sky.setPointScale(sky.renderer.getPixelRatio());
+  sky.hover = null;
+  if (viewBeforeVR && viewBeforeVR !== view) setView(viewBeforeVR);
+  sky.resize();
+};
+function vrPlace(mode, yaw) {
+  vr.place(mode, yaw);
+  sky.controls.vr = mode;
+  // (the stars are drawn in pixels: as big in the headset as on a screen about 900 pixels high,
+  // and smaller again outside, where the world is shrunk)
+  sky.setPointScale(Math.max(1, (vr.eyePixels() || 1800) / 900) / vr.scale);
+  vrBoardAt = 0;
+}
+// which way to face: inside, the Midheaven; outside, from where the screen's camera was
+function vrYaw(mode) {
+  if (mode === 'globe') return sky.controls.theta;
+  const mc = sky.angles.MC.world;
+  return Math.atan2(-mc.x, -mc.z);
+}
+function vrBoard() {
+  const lines = [{ text: $('moment').textContent, size: 30, color: '#b8acd6' }];
+  if (!$('chip').hidden) lines.unshift({ text: $('chipText').textContent, size: 34, bold: true, color: '#ffd36a' });
+  if ($('caption').classList.contains('show')) lines.push({ text: `Celeste: ${$('captionText').textContent}`, size: 34 });
+  else lines.push({ text: playing ? `▶ ${$('speed').selectedOptions[0].textContent}` : 'Point at a planet, a sign, a house or an angle and pull the trigger to ask Celeste about it.', size: 30 });
+  lines.push({ text: `A / X ${playing ? 'pause' : 'play'} · B / Y ${vr.mode === 'inside' ? 'outside the globe' : 'inside the sky'} · stick ↔ turn, ↕ an hour (grip: a day) · stick click: birth`, size: 24, color: '#9ff8ff' });
+  return lines;
+}
+function vrFrame(now) {
+  vr.poll();
+  if (vr.fresh > 0 && --vr.fresh === 0) vrPlace('inside', vrYaw('inside')); // (the head's pose is known now)
+  let hover = null;
+  for (const h of vr.hands) {
+    if (!h.live) continue;
+    const at = vr.aim(h);
+    if (at) hover = at.name;
+    if (h.down.trigger && at) { sky.controls.onPick(at.name); vr.pulse(h); vrBoardAt = 0; }
+    if (h.down.a) { $('play').click(); vr.pulse(h, 0.2, 15); vrBoardAt = 0; }
+    if (h.down.b) { const m = vr.mode === 'inside' ? 'globe' : 'inside'; vrPlace(m, vrYaw(m)); vr.pulse(h, 0.3, 20); }
+    if (h.down.stick && !$('back').hidden) { $('back').click(); vrBoardAt = 0; }
+    if (h.flick[0]) vr.turn(-h.flick[0] * (Math.PI / 6));
+    if (h.flick[1]) { moveTo(shownMs - h.flick[1] * (h.held.squeeze ? 1440 : 60) * 60000); vrBoardAt = 0; }
+  }
+  sky.hover = hover;
+  if (now - vrBoardAt > 250) { vrBoardAt = now; vr.board.show(vrBoard()); }
+}
+
 let last = performance.now(), lastDraw = 0;
-function loop(now) {
+function loop() {
+  const now = performance.now();
   const dt = Math.min(0.1, (now - last) / 1000); last = now;
   if (playing) {
     shownMs += dt * speed * 1000;
@@ -274,9 +345,10 @@ function loop(now) {
     const it = celeste.idle(chart, atBirth ? wi : null, stats);
     if (it) narrator.say(it); else narrator.quiet = performance.now();
   }
-  if (view !== 'chart') sky.frame(); orb.frame();
-  requestAnimationFrame(loop);
+  if (vr.on) vrFrame(now);
+  if (view !== 'chart' || vr.on) sky.frame(); orb.frame();
 }
-requestAnimationFrame(loop);
+// (three's loop, not the window's: in a headset only the session's frames reach the screen)
+sky.renderer.setAnimationLoop(loop);
 addEventListener('resize', () => orb.resize());
-Object.assign(window, { astro3d: { sky, chart: () => chart, wi: () => wi, stats: () => stats, celeste, narrator, setView, panel } });
+Object.assign(window, { astro3d: { sky, chart: () => chart, wi: () => wi, stats: () => stats, celeste, narrator, setView, panel, vr } });
