@@ -5,15 +5,17 @@
 // Two places to be, swapped with B / Y:
 // - inside: standing on the island where the astrologer stands, the real size (1 unit
 //   is a metre, the island's top is the floor), with the sky dome all round you;
-// - outside: the snow globe in front of you, about a metre across – the rig is scaled
-//   up, so the world looks small – and a turn walks you round it.
+// - outside: the snow globe in front of you, about a metre across, and a turn walks
+//   you round it.
+// Smaller is done by scaling the scene down (setScale), with the rig in it scaled back
+// up, so that you stay your own size: a scaled-up camera would shrink everything but
+// the sprites (the labels, the glyphs, the Sun's rays), which three sizes in the world.
 // The rig only ever moves in steps (a turn, a swap), never smoothly.
 //
 // Or in your own room (immersive-ar, passthrough): the snow globe stands on a table or
 // the floor. A ring shows where the pointer meets a surface, and the globe follows it
-// until the trigger puts it down; B / Y picks it up again. The world isn't moved for
-// this: the rig is, as outside – scaled up, so the globe looks small, and placed so
-// the globe's foot is on the surface.
+// until the trigger puts it down; B / Y picks it up again. As outside, the scene is
+// scaled down and the rig is placed in it so the globe's foot is on the surface.
 import * as THREE from '../vendor/three.module.min.js';
 import { R } from './sky.js';
 
@@ -84,7 +86,7 @@ export class VR {
     this.session = null; this.kind = null; this.ar = null; this.mode = 'inside';
     this.board.mesh.visible = false; this.board.mesh.scale.setScalar(1);
     this.reticle.visible = false;
-    this.rig.position.set(0, 0, 0); this.rig.rotation.set(0, 0, 0); this.rig.scale.setScalar(1);
+    this.rig.position.set(0, 0, 0); this.rig.rotation.set(0, 0, 0); this.setScale(1);
     if (this.onEnd) this.onEnd();
   }
   // the eye's height in pixels, for the size of the stars (0 if not known)
@@ -140,7 +142,7 @@ export class VR {
   // what a hand points at (sky.pickRay's), with its pointer drawn up to it
   aim(h) {
     h.at = this.sky.pickRay(h.origin, h.dir, this.cam);
-    h.line.scale.z = h.at ? Math.max(0.05, h.at.distance / this.scale) : 3;
+    h.line.scale.z = h.at ? Math.max(0.05, h.at.distance) : 3; // (the world's metres: the rig is unscaled there)
     h.line.material.color.setHex(h.at ? 0xffd36a : 0x9ff8ff);
     h.line.material.opacity = h.at ? 0.95 : 0.45;
     return h.at;
@@ -161,8 +163,13 @@ export class VR {
     const off = new THREE.Vector3(h.x, 0, h.z).applyAxisAngle(UP, rot).multiplyScalar(s);
     this.rig.position.set(x - off.x, floor, z - off.z);
     this.rig.rotation.set(0, rot, 0);
+    this.setScale(s);
+  }
+  // the scene at 1/s, with the rig (whose place is in the scene's units) back at your size
+  setScale(s) {
     this.rig.scale.setScalar(s);
-    this.rig.updateMatrixWorld(true);
+    this.sky.scene.scale.setScalar(1 / s);
+    this.sky.scene.updateMatrixWorld(true);
   }
   // inside or outside, facing yaw (inside: the yaw to look along; outside: from where you look at the globe)
   place(mode = this.mode, yaw = this.yaw[mode]) {
@@ -174,7 +181,7 @@ export class VR {
     } else {
       const s = GLOBE.scale, d = GLOBE.ahead * s;
       this.put(Math.sin(yaw) * d, Math.cos(yaw) * d, yaw, -GLOBE.high * s, s);
-      this.putBoard(0.7, 0.55, 0.8);
+      this.putBoard(0.65, 0.4, 0.9);
     }
   }
   // a snap turn: inside, about yourself; outside, round the globe
@@ -239,12 +246,13 @@ Object.assign(VR.prototype, {
         this.arPut(new THREE.Vector3(h.x - Math.sin(yaw) * 0.9, h.y - 0.7, h.z - Math.cos(yaw) * 0.9), true);
       }
     }
-    // the board over the globe, turned to you
+    // the board beside the globe, on your right, at its middle's height, turned to you
     if (ar.at) {
-      const m = this.board.mesh, h = this.cam.position, top = (2 * R) / ar.scale;
-      m.scale.setScalar(0.6);
-      m.position.set(ar.at.x, ar.at.y + top + 0.22, ar.at.z);
-      m.rotation.set(0, Math.atan2(h.x - ar.at.x, h.z - ar.at.z), 0);
+      const m = this.board.mesh, h = this.cam.position, r = R / ar.scale, k = 0.5;
+      const yaw = Math.atan2(h.x - ar.at.x, h.z - ar.at.z), side = r + 0.06 + k / 2;
+      m.scale.setScalar(k);
+      m.position.set(ar.at.x + Math.cos(yaw) * side, ar.at.y + r, ar.at.z - Math.sin(yaw) * side);
+      m.rotation.set(0, yaw, 0);
       m.visible = true;
     }
   },
@@ -255,10 +263,9 @@ Object.assign(VR.prototype, {
     ar.at = p.clone(); ar.scale = s;
     if (face) ar.rot = this.sky.controls.theta - Math.atan2(h.x - p.x, h.z - p.z);
     const centre = new THREE.Vector3(p.x, p.y + R / s, p.z);
-    this.rig.scale.setScalar(s);
     this.rig.rotation.set(0, ar.rot, 0);
     this.rig.position.copy(centre).applyAxisAngle(UP, ar.rot).multiplyScalar(-s);
-    this.rig.updateMatrixWorld(true);
+    this.setScale(s);
   },
   // put it down where hand h (or the middle of the screen) meets a surface
   putDown(h) {
